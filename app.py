@@ -4,8 +4,10 @@ Supports multi-user Login / Sign Up with strict per-user data & binary file isol
 """
 
 import os
+import hashlib
+from datetime import timedelta
 from functools import wraps
-from flask import Flask, render_template, request, jsonify, Response, session
+from flask import Flask, render_template, request, jsonify, Response, session, send_from_directory
 
 import db
 import ir_engine
@@ -17,11 +19,30 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_VERCEL = bool(os.environ.get("VERCEL"))
 DATA_ROOT = os.path.join("/tmp", "docupulse_data") if IS_VERCEL else os.path.join(BASE_DIR, "data")
 
+
+def _resolve_secret_key():
+    """
+    Use FLASK_SECRET_KEY if set.
+    Otherwise derive a deterministic signing key from the configured DB URL so
+    Vercel serverless cold starts / multiple lambda instances never log users out.
+    """
+    explicit = (os.environ.get("FLASK_SECRET_KEY") or "").strip()
+    if explicit:
+        return explicit
+    cfg = db.load_db_config()
+    seed = cfg["database_url"] or f"{cfg['host']}:{cfg['port']}:{cfg['dbname']}:{cfg['user']}"
+    if seed:
+        return hashlib.sha256(f"docupulse-ir-session-v1::{seed}".encode("utf-8")).hexdigest()
+    return os.urandom(32).hex()
+
+
 app = Flask(__name__)
-app.secret_key = os.environ.get("FLASK_SECRET_KEY") or os.urandom(24)
+app.secret_key = _resolve_secret_key()
 app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024  # 5 MB upload guard
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=30)
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_NAME"] = "docupulse_session"
 if IS_VERCEL:
     app.config["SESSION_COOKIE_SECURE"] = True
 
@@ -73,6 +94,25 @@ def _run_full_pipeline(user_id, raw_docs):
     }
 
 
+@app.errorhandler(413)
+def handle_file_too_large(_err):
+    return jsonify({"ok": False, "error": "File is too large. Maximum allowed size is 5 MB."}), 413
+
+
+@app.errorhandler(404)
+def handle_not_found(_err):
+    if request.path.startswith("/api/"):
+        return jsonify({"ok": False, "error": "API endpoint not found."}), 404
+    return render_template("index.html"), 404
+
+
+@app.errorhandler(500)
+def handle_server_error(_err):
+    if request.path.startswith("/api/"):
+        return jsonify({"ok": False, "error": "Internal server error. Please try again."}), 500
+    return "Internal server error", 500
+
+
 @app.route("/")
 def home():
     return render_template("index.html")
@@ -80,7 +120,11 @@ def home():
 
 @app.route("/favicon.ico")
 def favicon():
-    return Response(status=204)
+    return send_from_directory(
+        os.path.join(BASE_DIR, "static"),
+        "favicon.svg",
+        mimetype="image/svg+xml",
+    )
 
 
 @app.route("/api/auth/me", methods=["GET"])
@@ -101,6 +145,7 @@ def api_register():
         username = (data.get("username") or "").strip()
         password = data.get("password") or ""
         user = db.create_user(username, password)
+        session.permanent = True
         session["user_id"] = user["user_id"]
         session["username"] = user["username"]
         return jsonify({"ok": True, "user": user})
@@ -119,6 +164,7 @@ def api_login():
         user = db.authenticate_user(username, password)
         if not user:
             return jsonify({"ok": False, "error": "Invalid username or password."}), 401
+        session.permanent = True
         session["user_id"] = user["user_id"]
         session["username"] = user["username"]
         return jsonify({"ok": True, "user": user})
@@ -226,6 +272,32 @@ def api_documents():
         user_id = session["user_id"]
         docs = db.get_all_documents(user_id)
         return jsonify({"ok": True, "count": len(docs), "documents": docs})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@app.route("/api/documents/<doc_id>", methods=["DELETE"])
+@login_required
+def api_delete_document(doc_id):
+    try:
+        user_id = session["user_id"]
+        deleted = db.delete_document(user_id, doc_id)
+        if not deleted:
+            return jsonify({"ok": False, "error": "Document not found."}), 404
+        all_docs = db.get_all_documents(user_id)
+        binary_storage.write_binary_db(_user_binary_path(user_id), all_docs)
+        return jsonify({"ok": True, "deleted_doc_id": doc_id, "remaining": len(all_docs)})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@app.route("/api/analytics", methods=["GET"])
+@login_required
+def api_analytics():
+    try:
+        user_id = session["user_id"]
+        stats = db.get_analytics(user_id)
+        return jsonify({"ok": True, **stats})
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500
 

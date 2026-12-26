@@ -4,18 +4,20 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>DocuPulse IR</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+  <link rel="shortcut icon" href="/static/favicon.svg" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
-  <!-- LOGIN / SIGN UP (SPLIT-SCREEN LIGHT THEME) -->
+  <!-- LOGIN / SIGN UP (NO-SCROLL SPLIT SCREEN) -->
   <section id="authScreen" class="auth-wrapper">
     <div class="auth-shell">
-      <!-- Left Visual Showcase Panel -->
+      <!-- Left Showcase Panel -->
       <div class="auth-hero">
         <div class="hero-top">
           <div class="brand-row hero-brand">
             <span class="brand-logo" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
                 <polyline points="14 2 14 8 20 8"/>
                 <circle cx="11" cy="14" r="2.5"/>
@@ -26,17 +28,13 @@
           </div>
           <h2 class="hero-title">Search smarter.<br />Summarize faster.</h2>
           <p class="hero-subtitle">
-            Turn plain-text documents into an indexed, ranked, and exportable private workspace powered by custom TF-IDF &amp; PostgreSQL.
+            Index plain-text files with custom TF-IDF, PostgreSQL B-Tree search, and clean multi-format exports.
           </p>
         </div>
 
-        <!-- Clean Visual Mockup Card -->
         <div class="hero-preview" aria-hidden="true">
-          <div class="preview-bar">
-            <span></span><span></span><span></span>
-          </div>
           <div class="preview-search">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
             <span>btree indexing</span>
           </div>
           <div class="preview-item">
@@ -44,31 +42,31 @@
               <strong>doc_001.txt</strong>
               <span class="preview-score">0.84</span>
             </div>
+            <div class="preview-bar-track"><div class="preview-bar-fill" style="width:84%"></div></div>
             <div class="preview-chips">
               <span>btree</span><span>index</span><span>balanced</span>
             </div>
-            <div class="preview-line"></div>
           </div>
           <div class="preview-item faded">
             <div class="preview-line-head">
               <strong>doc_042.txt</strong>
               <span class="preview-score">0.61</span>
             </div>
-            <div class="preview-line short"></div>
+            <div class="preview-bar-track"><div class="preview-bar-fill teal" style="width:61%"></div></div>
           </div>
         </div>
 
         <ul class="hero-features">
           <li>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg>
             Custom TF-IDF &amp; Merge Sort ranking
           </li>
           <li>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg>
             Private per-user PostgreSQL isolation
           </li>
           <li>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg>
             Export to DOCX, PDF, TXT &amp; CSV
           </li>
         </ul>
@@ -79,7 +77,7 @@
         <div class="auth-card">
           <div class="auth-heading">
             <h1 id="authHeadingTitle">Welcome back</h1>
-            <p id="authHeadingSub" class="muted">Sign in to access your private document workspace.</p>
+            <p id="authHeadingSub" class="muted">Sign in to your private document workspace.</p>
           </div>
 
           <div class="auth-tabs" role="tablist">
@@ -147,6 +145,7 @@
         <button class="tab-btn active" data-tab="tab-search" type="button">Search</button>
         <button class="tab-btn" data-tab="tab-summarize" type="button">Summarize</button>
         <button class="tab-btn" data-tab="tab-documents" type="button">Documents</button>
+        <button class="tab-btn" data-tab="tab-analytics" type="button">Analytics</button>
         <button class="tab-btn" data-tab="tab-index" type="button">Index &amp; Binary</button>
       </nav>
 
@@ -157,6 +156,7 @@
             <input id="searchInput" type="text" placeholder="Search keywords (e.g. encryption, btree, bicycle)..." />
             <button id="btnSearch" class="btn btn-primary" type="button">Search</button>
           </div>
+          <div id="quickKeywords" class="quick-kw-row hidden"></div>
           <div id="searchMeta" class="meta-line"></div>
         </div>
         <div id="searchResults" class="results-list"></div>
@@ -188,7 +188,7 @@
         </div>
       </section>
 
-      <!-- TAB 3: DOCUMENTS (WITH 10-PER-PAGE PAGINATION) -->
+      <!-- TAB 3: DOCUMENTS (10-PER-PAGE PAGINATION + DELETE) -->
       <section id="tab-documents" class="tab-panel">
         <div class="card">
           <div class="panel-header">
@@ -203,6 +203,7 @@
                   <th>File</th>
                   <th>Top 5 Keywords</th>
                   <th>Summary</th>
+                  <th>Action</th>
                 </tr>
               </thead>
               <tbody id="docsTableBody"></tbody>
@@ -215,7 +216,46 @@
         </div>
       </section>
 
-      <!-- TAB 4: INDEX & BINARY -->
+      <!-- TAB 4: ANALYTICS (SIMPLE BAR CHARTS) -->
+      <section id="tab-analytics" class="tab-panel">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">Total Documents</span>
+            <strong id="kpiDocs" class="kpi-value">0</strong>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Unique Keywords</span>
+            <strong id="kpiKeywords" class="kpi-value">0</strong>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Index Postings</span>
+            <strong id="kpiPostings" class="kpi-value">0</strong>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Avg Keywords / Doc</span>
+            <strong id="kpiAvgKw" class="kpi-value">0</strong>
+          </div>
+        </div>
+
+        <div class="charts-grid">
+          <div class="card chart-card">
+            <div class="panel-header">
+              <h2>Top 10 Keywords (Document Count)</h2>
+              <button id="btnRefreshAnalytics" class="btn btn-secondary btn-sm" type="button">Refresh</button>
+            </div>
+            <div id="chartTopFreq" class="bar-chart"></div>
+          </div>
+
+          <div class="card chart-card">
+            <div class="panel-header">
+              <h2>Highest TF-IDF Terms (Score)</h2>
+            </div>
+            <div id="chartTopTfidf" class="bar-chart"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: INDEX & BINARY -->
       <section id="tab-index" class="tab-panel">
         <div class="card">
           <div class="panel-header">
@@ -240,7 +280,7 @@
     </main>
   </div>
 
-  <!-- ONBOARDING TOUR CAROUSEL (SHOWN ON SIGN UP) -->
+  <!-- ONBOARDING TOUR CAROUSEL (SHOWN ONCE ON SIGN UP) -->
   <div id="tourModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="tourTitle">
     <div class="modal-card tour-card">
       <div class="tour-header">

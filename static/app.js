@@ -1,4 +1,5 @@
-// Frontend Controller — DocuPulse IR (Light Theme, Pagination & Onboarding Tour)
+// Frontend Controller — DocuPulse IR
+// Persistent Sessions, 3-Color Light Palette, 10/page Pagination, Sign-Up Tour & Visualizations
 
 let authMode = "login";
 let lastSearchResults = [];
@@ -7,11 +8,9 @@ let lastDocsList = [];
 let lastSingleSummary = null;
 let exportContext = { title: "DocuPulse IR - Report", query: "", results: [] };
 
-// Pagination state (My Documents: 10 items per page)
 const DOCS_PER_PAGE = 10;
 let docsCurrentPage = 1;
 
-// Onboarding tour state (shown on Sign Up — industry standard)
 const TOUR_SLIDES = [
   {
     title: "Welcome to DocuPulse IR",
@@ -20,17 +19,17 @@ const TOUR_SLIDES = [
   },
   {
     title: "Generate or Upload Docs",
-    body: "Click 'Generate 120 Docs' to build a ready corpus, or upload .txt files and paste paragraphs in Summarize.",
+    body: "Click 'Generate 120 Docs' to build a ready corpus, or upload .txt files and paste text in Summarize.",
     icon: `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`,
   },
   {
-    title: "Instant Keyword Search",
-    body: "Search across your indexed documents ranked by TF-IDF scores using PostgreSQL's B-Tree index.",
-    icon: `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`,
+    title: "Search & Visual Analytics",
+    body: "Search via PostgreSQL B-Tree index with relevance bars and inspect keyword bar charts in Analytics.",
+    icon: `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>`,
   },
   {
     title: "Export in Any Format",
-    body: "Use the top Export button anytime to save your reports as DOCX, PDF, TXT, or CSV to any folder.",
+    body: "Use the top Export button anytime to save reports as DOCX, PDF, TXT, or CSV to any folder.",
     icon: `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
   },
 ];
@@ -77,6 +76,8 @@ function clearUserState() {
   $("searchResults").innerHTML = "";
   $("searchMeta").textContent = "";
   $("searchInput").value = "";
+  $("quickKeywords").innerHTML = "";
+  $("quickKeywords").classList.add("hidden");
   $("summarizeTextarea").value = "";
   $("summarizeFilename").value = "";
   $("selectedFileName").textContent = "No file selected";
@@ -84,6 +85,12 @@ function clearUserState() {
   $("summarizeOutput").classList.add("hidden");
   $("docsTableBody").innerHTML = "";
   $("docsPagination").classList.add("hidden");
+  $("chartTopFreq").innerHTML = "";
+  $("chartTopTfidf").innerHTML = "";
+  $("kpiDocs").textContent = "0";
+  $("kpiKeywords").textContent = "0";
+  $("kpiPostings").textContent = "0";
+  $("kpiAvgKw").textContent = "0";
   $("indexTableBody").innerHTML = "";
   $("binaryMetaBox").textContent = "";
   $("setupFeedback").classList.add("hidden");
@@ -102,6 +109,7 @@ async function showAppShell(user, isNewSignup = false) {
   $("authScreen").classList.add("hidden");
   $("appShell").classList.remove("hidden");
   $("userBadge").textContent = user.username;
+  loadQuickSuggestions();
 
   if (isNewSignup) {
     const seenKey = `docupulse_tour_seen_${user.user_id}`;
@@ -171,7 +179,7 @@ function setAuthMode(mode) {
   $("authTabRegister").classList.toggle("active", !isLogin);
   $("authHeadingTitle").textContent = isLogin ? "Welcome back" : "Create your account";
   $("authHeadingSub").textContent = isLogin
-    ? "Sign in to access your private document workspace."
+    ? "Sign in to your private document workspace."
     : "Start searching and summarizing your own documents.";
   $("authSubmitBtn").textContent = isLogin ? "Login" : "Create Account";
   $("authPassword").setAttribute("autocomplete", isLogin ? "current-password" : "new-password");
@@ -194,6 +202,7 @@ $("authForm").addEventListener("submit", async (e) => {
   try {
     const res = await fetch(endpoint, {
       method: "POST",
+      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ username, password }),
     });
@@ -210,13 +219,17 @@ $("authForm").addEventListener("submit", async (e) => {
 });
 
 $("btnLogout").addEventListener("click", async () => {
-  await fetch("/api/auth/logout", { method: "POST" });
-  showAuthScreen();
+  try {
+    await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+  } finally {
+    showAuthScreen();
+  }
 });
 
 async function checkSession() {
   try {
-    const res = await fetch("/api/auth/me");
+    const res = await fetch("/api/auth/me", { credentials: "same-origin" });
+    if (!res.ok) return; // Don't forcibly log out on transient 5xx responses
     const data = await res.json();
     if (data.authenticated && data.user) {
       await showAppShell(data.user, false);
@@ -224,7 +237,7 @@ async function checkSession() {
       showAuthScreen();
     }
   } catch {
-    showAuthScreen();
+    // Keep current screen intact on transient network failure
   }
 }
 
@@ -237,9 +250,66 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
     $(btn.dataset.tab).classList.add("active");
 
     if (btn.dataset.tab === "tab-documents") loadDocuments(false);
+    if (btn.dataset.tab === "tab-analytics") loadAnalytics();
     if (btn.dataset.tab === "tab-index") loadIndexAndBinary();
   });
 });
+
+// ============ BAR CHART RENDERER (PURE HTML/CSS) ============
+function renderBarChart(container, items, labelKey, valueKey, isTeal = false) {
+  if (!items || items.length === 0) {
+    container.innerHTML = `<p class="muted" style="margin:0;">No data yet. Generate 120 docs or summarize a document first.</p>`;
+    return;
+  }
+  const maxVal = Math.max(...items.map((it) => Number(it[valueKey]) || 0), 0.0001);
+  container.innerHTML = items
+    .map((it) => {
+      const val = Number(it[valueKey]) || 0;
+      const pct = Math.max(4, Math.round((val / maxVal) * 100));
+      return `
+        <div class="bar-row">
+          <span class="bar-label" title="${escapeHtml(it[labelKey])}">${escapeHtml(it[labelKey])}</span>
+          <div class="bar-track">
+            <div class="bar-fill ${isTeal ? "teal" : ""}" style="width:${pct}%"></div>
+          </div>
+          <span class="bar-val">${val}</span>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+// ============ QUICK KEYWORD SUGGESTIONS ============
+async function loadQuickSuggestions() {
+  try {
+    const res = await fetch("/api/analytics", { credentials: "same-origin" });
+    if (!res.ok) return;
+    const data = await res.json();
+    const wrap = $("quickKeywords");
+    const top = (data.top_keywords || []).slice(0, 6);
+    if (top.length === 0) {
+      wrap.classList.add("hidden");
+      return;
+    }
+    wrap.innerHTML =
+      `<span>Quick try:</span>` +
+      top
+        .map(
+          (k) =>
+            `<button class="quick-kw-chip" type="button" data-kw="${escapeHtml(k.keyword)}">${escapeHtml(k.keyword)}</button>`
+        )
+        .join("");
+    wrap.querySelectorAll(".quick-kw-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        $("searchInput").value = chip.dataset.kw;
+        performSearch();
+      });
+    });
+    wrap.classList.remove("hidden");
+  } catch {
+    // Non-critical helper; silently skip on error
+  }
+}
 
 // ============ CORPUS ACTIONS ============
 $("btnGenerate120").addEventListener("click", async () => {
@@ -248,7 +318,7 @@ $("btnGenerate120").addEventListener("click", async () => {
   btn.disabled = true;
   showFeedback(fb, "Generating 120 .txt documents, computing TF-IDF, and indexing in PostgreSQL...");
   try {
-    const res = await fetch("/api/generate", { method: "POST" });
+    const res = await fetch("/api/generate", { method: "POST", credentials: "same-origin" });
     if (res.status === 401) return showAuthScreen();
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || "Failed to generate corpus.");
@@ -257,6 +327,7 @@ $("btnGenerate120").addEventListener("click", async () => {
       fb,
       `${data.message} (${data.documents_indexed} docs, ${data.postings_created} postings, ${data.binary_bytes} bytes in ${data.binary_file})`
     );
+    loadQuickSuggestions();
   } catch (err) {
     showFeedback(fb, `Error: ${err.message}`, true);
   } finally {
@@ -275,6 +346,7 @@ $("btnIndexFolder").addEventListener("click", async () => {
   try {
     const res = await fetch("/api/index-folder", {
       method: "POST",
+      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ folder_path: folderPath }),
     });
@@ -283,12 +355,13 @@ $("btnIndexFolder").addEventListener("click", async () => {
     if (!data.ok) throw new Error(data.error || "Indexing failed.");
     docsCurrentPage = 1;
     showFeedback(fb, `${data.message} (${data.postings_created} postings, ${data.binary_bytes} bytes)`);
+    loadQuickSuggestions();
   } catch (err) {
     showFeedback(fb, `Error: ${err.message}`, true);
   }
 });
 
-// ============ SEARCH ============
+// ============ SEARCH (WITH INLINE RELEVANCE BARS) ============
 async function performSearch() {
   const q = $("searchInput").value.trim();
   const meta = $("searchMeta");
@@ -300,7 +373,7 @@ async function performSearch() {
 
   meta.textContent = "Searching your PostgreSQL B-Tree inverted index...";
   try {
-    const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
+    const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { credentials: "same-origin" });
     if (res.status === 401) return showAuthScreen();
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || "Search failed.");
@@ -311,14 +384,17 @@ async function performSearch() {
     meta.textContent = `Query tokens: [${(data.tokens || []).join(", ")}] — Found ${lastSearchResults.length} matching document(s).`;
 
     if (lastSearchResults.length === 0) {
-      list.innerHTML = `<div class="card">No matching documents found in your account. Try generating your 120-document corpus or searching another term.</div>`;
+      list.innerHTML = `<div class="card">No matching documents found in your account. Try generating 120 docs or clicking a quick keyword above.</div>`;
       return;
     }
+
+    const maxScore = Math.max(...lastSearchResults.map((r) => Number(r.score) || 0), 0.0001);
 
     list.innerHTML = lastSearchResults
       .map((item, idx) => {
         const kwList = (item.keywords || "").split(",").map((k) => k.trim()).filter(Boolean);
         const matched = item.matched_terms || [];
+        const pct = Math.max(6, Math.round(((Number(item.score) || 0) / maxScore) * 100));
         const chips = kwList
           .map((kw) => `<span class="kw-chip ${matched.includes(kw) ? "matched" : ""}">${escapeHtml(kw)}</span>`)
           .join("");
@@ -326,10 +402,13 @@ async function performSearch() {
           <div class="result-card">
             <div class="result-head">
               <span class="result-title">#${idx + 1} &bull; ${escapeHtml(item.doc_id)} (${escapeHtml(item.filename)})</span>
-              <span class="score-pill">TF-IDF Score: ${item.score}</span>
+              <span class="score-pill">TF-IDF: ${item.score}</span>
+            </div>
+            <div class="relevance-track" title="Relative relevance: ${pct}%">
+              <div class="relevance-fill" style="width:${pct}%"></div>
             </div>
             <div class="kw-row">${chips}</div>
-            <p>${highlightText(item.summary, matched)}</p>
+            <p style="margin:0;">${highlightText(item.summary, matched)}</p>
           </div>
         `;
       })
@@ -344,7 +423,7 @@ $("searchInput").addEventListener("keydown", (e) => {
   if (e.key === "Enter") performSearch();
 });
 
-// ============ SUMMARIZE ============
+// ============ SUMMARIZE (WITH MINI KEYWORD BAR CHART) ============
 $("txtFileInput").addEventListener("change", (e) => {
   const file = e.target.files[0];
   if (!file) return;
@@ -379,6 +458,7 @@ $("btnSummarize").addEventListener("click", async () => {
   try {
     const res = await fetch("/api/summarize", {
       method: "POST",
+      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text, filename, save_to_db: saveToDb }),
     });
@@ -394,19 +474,17 @@ $("btnSummarize").addEventListener("click", async () => {
       summary: data.summary,
     };
 
-    const kwChips = (data.scored_keywords || [])
-      .map((k) => `<span class="kw-chip matched">${escapeHtml(k.keyword)} (${k.score})</span>`)
-      .join("");
-
     out.classList.remove("hidden");
     out.innerHTML = `
       <p style="margin-top:0;"><strong>First-Sentence Summary:</strong> ${escapeHtml(data.summary)}</p>
-      <p style="margin-bottom:6px;"><strong>Top 5 Keywords (TF-IDF + Merge Sort):</strong></p>
-      <div class="kw-row">${kwChips}</div>
-      <p class="muted" style="margin-bottom:0;">Filtered tokens: ${data.total_tokens} | Unique terms: ${data.unique_tokens}
-        ${data.saved_doc ? ` | Saved to PostgreSQL &amp; binary as <strong>${escapeHtml(data.saved_doc.doc_id)}</strong>` : ""}
+      <p style="margin-bottom:8px;"><strong>Top 5 Keyword Weights (TF-IDF + Merge Sort):</strong></p>
+      <div id="singleKwChart" class="bar-chart"></div>
+      <p class="muted" style="margin-top:10px;margin-bottom:0;">Filtered tokens: ${data.total_tokens} | Unique terms: ${data.unique_tokens}
+        ${data.saved_doc ? ` | Saved as <strong>${escapeHtml(data.saved_doc.doc_id)}</strong>` : ""}
       </p>
     `;
+    renderBarChart($("singleKwChart"), data.scored_keywords || [], "keyword", "score", true);
+    if (data.saved_doc) loadQuickSuggestions();
   } catch (err) {
     out.classList.remove("hidden");
     out.innerHTML = `<p style="color:#dc2626;margin:0;">Error: ${escapeHtml(err.message)}</p>`;
@@ -415,7 +493,7 @@ $("btnSummarize").addEventListener("click", async () => {
   }
 });
 
-// ============ DOCUMENTS TAB (10 PER PAGE PAGINATION) ============
+// ============ DOCUMENTS TAB (10/PAGE PAGINATION + DELETE) ============
 function buildPageNumbers(current, total) {
   if (total <= 7) {
     return Array.from({ length: total }, (_, i) => i + 1);
@@ -438,7 +516,7 @@ function renderDocumentsPage() {
 
   const total = lastDocsList.length;
   if (total === 0) {
-    tbody.innerHTML = `<tr><td colspan="4">No documents stored for your account yet.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5">No documents stored for your account yet.</td></tr>`;
     pagEl.classList.add("hidden");
     return;
   }
@@ -459,9 +537,32 @@ function renderDocumentsPage() {
         <td>${escapeHtml(d.filename)}</td>
         <td>${escapeHtml(d.keywords)}</td>
         <td>${escapeHtml(d.summary)}</td>
+        <td><button class="btn-danger-outline btn-delete-doc" data-doc-id="${escapeHtml(d.doc_id)}" type="button">Delete</button></td>
       </tr>`
     )
     .join("");
+
+  tbody.querySelectorAll(".btn-delete-doc").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const docId = btn.dataset.docId;
+      btn.disabled = true;
+      try {
+        const res = await fetch(`/api/documents/${encodeURIComponent(docId)}`, {
+          method: "DELETE",
+          credentials: "same-origin",
+        });
+        if (res.status === 401) return showAuthScreen();
+        const data = await res.json();
+        if (!data.ok) throw new Error(data.error || "Delete failed.");
+        lastDocsList = lastDocsList.filter((item) => item.doc_id !== docId);
+        renderDocumentsPage();
+        loadQuickSuggestions();
+      } catch (err) {
+        btn.disabled = false;
+        alert(`Delete error: ${err.message}`);
+      }
+    });
+  });
 
   infoEl.textContent = `Showing ${startIdx + 1}-${endIdx} of ${total} documents (Page ${docsCurrentPage} of ${totalPages})`;
 
@@ -500,21 +601,43 @@ function renderDocumentsPage() {
 async function loadDocuments(resetPage = false) {
   const tbody = $("docsTableBody");
   if (resetPage) docsCurrentPage = 1;
-  tbody.innerHTML = `<tr><td colspan="4">Loading your documents...</td></tr>`;
+  tbody.innerHTML = `<tr><td colspan="5">Loading your documents...</td></tr>`;
   try {
-    const res = await fetch("/api/documents");
+    const res = await fetch("/api/documents", { credentials: "same-origin" });
     if (res.status === 401) return showAuthScreen();
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || "Failed to load documents.");
     lastDocsList = data.documents || [];
     renderDocumentsPage();
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="4">Error: ${escapeHtml(err.message)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5">Error: ${escapeHtml(err.message)}</td></tr>`;
     $("docsPagination").classList.add("hidden");
   }
 }
 
 $("btnRefreshDocs").addEventListener("click", () => loadDocuments(true));
+
+// ============ ANALYTICS TAB ============
+async function loadAnalytics() {
+  try {
+    const res = await fetch("/api/analytics", { credentials: "same-origin" });
+    if (res.status === 401) return showAuthScreen();
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || "Failed to load analytics.");
+
+    $("kpiDocs").textContent = data.total_documents;
+    $("kpiKeywords").textContent = data.unique_keywords;
+    $("kpiPostings").textContent = data.total_postings;
+    $("kpiAvgKw").textContent = data.avg_keywords_per_doc;
+
+    renderBarChart($("chartTopFreq"), data.top_keywords || [], "keyword", "doc_count", false);
+    renderBarChart($("chartTopTfidf"), data.top_tfidf_terms || [], "keyword", "max_score", true);
+  } catch (err) {
+    $("chartTopFreq").innerHTML = `<p style="color:#dc2626;margin:0;">Error: ${escapeHtml(err.message)}</p>`;
+  }
+}
+
+$("btnRefreshAnalytics").addEventListener("click", loadAnalytics);
 
 // ============ INDEX & BINARY TAB ============
 async function loadIndexAndBinary() {
@@ -522,7 +645,10 @@ async function loadIndexAndBinary() {
   const binBox = $("binaryMetaBox");
   tbody.innerHTML = `<tr><td colspan="3">Loading your inverted index...</td></tr>`;
   try {
-    const [idxRes, binRes] = await Promise.all([fetch("/api/index"), fetch("/api/binary")]);
+    const [idxRes, binRes] = await Promise.all([
+      fetch("/api/index", { credentials: "same-origin" }),
+      fetch("/api/binary", { credentials: "same-origin" }),
+    ]);
     if (idxRes.status === 401 || binRes.status === 401) return showAuthScreen();
     const idxData = await idxRes.json();
     const binData = await binRes.json();
@@ -572,7 +698,7 @@ $("btnGlobalExport").addEventListener("click", async () => {
 
   let allDocs = [];
   try {
-    const res = await fetch("/api/documents");
+    const res = await fetch("/api/documents", { credentials: "same-origin" });
     if (res.status === 401) return showAuthScreen();
     const data = await res.json();
     if (data.ok) allDocs = data.documents || [];
@@ -618,6 +744,7 @@ document.querySelectorAll(".format-card").forEach((card) => {
     try {
       const res = await fetch("/api/export", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           format,

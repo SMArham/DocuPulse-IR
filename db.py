@@ -468,3 +468,89 @@ def get_corpus_stats(user_id):
     for kw, cnt in freq_rows:
         doc_freq[kw] = cnt
     return doc_freq, total_docs
+
+
+def delete_document(user_id, doc_id):
+    """Delete a single document (and cascaded inverted_index postings) for a specific user."""
+    conn = get_connection()
+    try:
+        _ensure_schema(conn)
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM documents WHERE user_id = %s AND doc_id = %s;",
+                    (user_id, doc_id),
+                )
+                return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def get_analytics(user_id):
+    """Return lightweight corpus analytics & chart datasets for a specific user."""
+    conn = get_connection()
+    try:
+        _ensure_schema(conn)
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM documents WHERE user_id = %s;", (user_id,))
+            total_docs = cur.fetchone()[0]
+
+            cur.execute(
+                """
+                SELECT COUNT(*), COUNT(DISTINCT keyword)
+                FROM inverted_index
+                WHERE user_id = %s;
+                """,
+                (user_id,),
+            )
+            total_postings, unique_keywords = cur.fetchone()
+
+            cur.execute(
+                """
+                SELECT keyword, COUNT(DISTINCT doc_id) AS doc_cnt, AVG(tfidf_score) AS avg_score
+                FROM inverted_index
+                WHERE user_id = %s
+                GROUP BY keyword
+                ORDER BY doc_cnt DESC, avg_score DESC
+                LIMIT 10;
+                """,
+                (user_id,),
+            )
+            top_freq_rows = cur.fetchall()
+
+            cur.execute(
+                """
+                SELECT keyword, MAX(tfidf_score) AS max_score
+                FROM inverted_index
+                WHERE user_id = %s
+                GROUP BY keyword
+                ORDER BY max_score DESC
+                LIMIT 8;
+                """,
+                (user_id,),
+            )
+            top_tfidf_rows = cur.fetchall()
+    finally:
+        conn.close()
+
+    return {
+        "total_documents": total_docs,
+        "total_postings": total_postings,
+        "unique_keywords": unique_keywords,
+        "avg_keywords_per_doc": round(total_postings / total_docs, 2) if total_docs else 0.0,
+        "top_keywords": [
+            {
+                "keyword": r[0],
+                "doc_count": int(r[1]),
+                "avg_score": round(float(r[2]), 4),
+            }
+            for r in top_freq_rows
+        ],
+        "top_tfidf_terms": [
+            {
+                "keyword": r[0],
+                "max_score": round(float(r[1]), 4),
+            }
+            for r in top_tfidf_rows
+        ],
+    }
