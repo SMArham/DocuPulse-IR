@@ -1,28 +1,50 @@
-# DocuPulse IR — Document Searching Using Keywords & Summaries
+# DocuPulse IR
 
-**Course:** Advanced Database Systems (Project 10)  
-**Group Members:** Syed M. Arham (0124-0124) & Syed Maaz Ahmed (0124-0150)
+![Python](https://img.shields.io/badge/Python-3.13-2563EB?style=flat-square&logo=python&logoColor=white)
+![Flask](https://img.shields.io/badge/Flask-3.x-1E293B?style=flat-square&logo=flask&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-B--Tree%20Index-0D9488?style=flat-square&logo=postgresql&logoColor=white)
+![Deployed on Vercel](https://img.shields.io/badge/Vercel-Live%20Demo-1E293B?style=flat-square&logo=vercel&logoColor=white)
+![License: MIT](https://img.shields.io/badge/License-MIT-2563EB?style=flat-square)
 
-DocuPulse IR is a full-stack Information Retrieval (IR) web application built with **Flask**, **PostgreSQL**, a **custom binary storage file (`ir_database.bin`)**, and **100% custom Python IR & export algorithms** (without `nltk`, `scikit-learn`, `re`, `pickle`, `collections`, `python-docx`, or `reportlab`).
+A full-stack **Information Retrieval (IR)** web application for indexing, searching, summarizing, analyzing, and exporting plain-text documents — built with **Flask**, **PostgreSQL**, a custom binary storage format (`IRDB01`), and **pure Python algorithms** without external NLP, regex, or document-export libraries.
+
+**Live Demo:** https://docupulse-ir.vercel.app
 
 ---
 
-## Key Features
+## Architecture
 
-- **Multi-User Authentication & Isolation:** Sign Up / Login with PBKDF2-HMAC-SHA256 password hashing (salted). Each user gets isolated PostgreSQL rows (`users`, `documents`, `inverted_index`), a separate `docs/` directory, and a private `ir_database.bin`.
-- **120-Document Corpus Generator & Custom Folder Indexing:** Generate 120 multi-sentence `.txt` files across 6 CS domains (`Databases`, `Information Retrieval`, `Cybersecurity`, `AI`, `Cloud Computing`, `Software Engineering`) or index any local `.txt` folder.
-- **Custom IR Engine (`ir_engine.py`):**
-  - Character-level ASCII tokenization (no regex)
-  - Stop-word & short-token (< 3 chars) filtering
-  - First-sentence boundary summary extraction (`.`, `!`, `?`)
-  - Manual TF-IDF scoring (`TF = count / total`, `IDF = ln((N + 1) / (df + 1)) + 1.0`)
-  - Recursive Merge Sort for Top 5 keyword selection & query ranking
-- **Dual Persistence:**
-  - **PostgreSQL (`adbms project`):** Normalized `documents` and `inverted_index` tables accelerated by a B-Tree index `idx_inverted_keyword(user_id, keyword)`.
-  - **Binary File (`ir_database.bin`):** Custom `IRDB01` 6-byte magic header + 4-byte big-endian length-prefixed UTF-8 encoding.
-- **Single Text / `.txt` File Summarizer:** Upload a `.txt` file or paste multi-paragraph text to extract its first-sentence summary and Top 5 keywords, with optional saving to PostgreSQL & `ir_database.bin`.
-- **Multi-Format Export (OS Folder Picker):** Export reports in **`.docx`** (raw OOXML ZIP), **`.pdf`** (raw PDF 1.4 with `xref` offsets), **`.txt`**, or **`.csv`** using the browser's `showSaveFilePicker()` dialog (with download fallback).
-- **Responsive Dark-Mode UI:** Clean mobile-friendly HTML5/CSS3/Vanilla JS interface.
+```text
+Browser (HTML / CSS / Vanilla JS)
+   │  REST API + OS Save-As File Picker
+   ▼
+Flask Backend (Python on Vercel / Local)
+   ├── Custom IR Engine      (ASCII Tokenizer, Stop-Word Filter, TF-IDF, Merge Sort)
+   ├── Binary Serializer     (IRDB01 header + 4-byte length-prefixed UTF-8)
+   ├── Custom File Builders  (DOCX, PDF 1.4, TXT, CSV — zero export libraries)
+   └── PostgreSQL Layer      (PBKDF2-SHA256 Auth + B-Tree Inverted Index)
+```
+
+---
+
+## Core Features
+
+- **Per-User Authentication & Data Isolation:** Sign up / login with salted `PBKDF2-HMAC-SHA256` password hashing and persistent 30-day HTTP-only sessions. Every query, summary, document, chart, binary index, and export is strictly scoped to the signed-in user.
+- **Corpus Generation & Text Summarization:** Generate 120 multi-sentence sample documents across 6 CS domains in one click, index a local `.txt` folder, or upload/paste any `.txt` document to extract its first-sentence summary and Top 5 keywords.
+- **Custom IR Engine (No External NLP/Regex Libraries):**
+  - Character-level ASCII tokenization (`'a' <= ch <= 'z'`)
+  - Stop-word and short-token (`< 3` chars) filtering
+  - First-sentence boundary summary scanner (`.`, `!`, `?`)
+  - Manual smoothed TF-IDF scoring: `TF = count / total`, `IDF = ln((N + 1) / (df + 1)) + 1.0`
+  - Recursive Merge Sort for keyword selection and multi-term query ranking
+- **PostgreSQL B-Tree Inverted Index & Binary Persistence:** Normalized `users`, `documents`, and `inverted_index` tables with composite foreign keys (`ON DELETE CASCADE`) and a composite B-Tree index `idx_inverted_keyword(user_id, keyword)`, paired with a custom `IRDB01` binary index file.
+- **Search, Pagination & Visual Analytics:**
+  - Ranked search results with highlighted keywords, quick-search suggestion chips, and inline relative relevance bars
+  - 10-per-page pagination on both **Documents** and **Inverted Index & Binary** tabs
+  - Pure HTML/CSS KPI cards and bar charts (**Top 10 Frequent Keywords** & **Highest TF-IDF Terms**)
+  - First-time **4-slide onboarding tour** shown once on sign up
+  - Responsive 3-color light theme with a no-scroll split-screen login page
+- **Metadata-Rich Multi-Format Exports:** One-click topbar export backed directly by PostgreSQL in **`.docx`**, **`.pdf`**, **`.txt`**, and **`.csv`**, complete with report metadata (account, timestamp, query, totals, binary format) and native folder selection via `showSaveFilePicker()`.
 
 ---
 
@@ -30,85 +52,92 @@ DocuPulse IR is a full-stack Information Retrieval (IR) web application built wi
 
 ```text
 DocuPulse-IR/
-├── app.py                  # Flask server, auth guards & REST API routes
-├── db.py                   # PostgreSQL connection, PBKDF2 auth & B-Tree queries
-├── ir_engine.py            # Custom tokenizer, summary, TF-IDF & Merge Sort
-├── binary_storage.py       # Custom IRDB01 binary serializer/deserializer
-├── corpus_generator.py     # 120 .txt corpus generator & local folder loader
-├── exporters.py            # Custom .docx, .pdf, .txt & .csv builders
-├── schema.sql              # PostgreSQL schema & B-Tree index DDL
-├── requirements.txt        # Python dependencies (Flask, psycopg2-binary)
-├── .env.example            # Environment variable template
+├── app.py                # Flask server, sessions, API routes & error handlers
+├── db.py                 # PostgreSQL connection, auth, bulk inserts & B-Tree queries
+├── ir_engine.py          # Custom tokenizer, summary scanner, TF-IDF & Merge Sort
+├── binary_storage.py     # Custom IRDB01 binary file serializer/deserializer
+├── corpus_generator.py   # 120-doc in-memory generator & local .txt folder loader
+├── exporters.py          # Custom DOCX, PDF 1.4, TXT & CSV report builders
+├── schema.sql            # Canonical PostgreSQL schema & B-Tree index DDL
+├── requirements.txt      # Python dependencies (Flask, psycopg2-binary)
+├── vercel.json           # Vercel Python deployment configuration
+├── .env.example          # Environment variable template (no real secrets)
 ├── templates/
-│   └── index.html          # Auth screen, 4-tab dashboard & export modal
+│   └── index.html        # Split-screen auth, 5-tab dashboard, tour & export modals
 └── static/
-    ├── style.css           # Dark-mode mobile-responsive styles
-    └── app.js              # Fetch API, highlighting & Save-As picker
+    ├── favicon.svg       # App favicon
+    ├── style.css         # Responsive 3-color soft light theme
+    └── app.js            # Fetch client, pagination, bar charts & Save-As picker
 ```
 
 ---
 
-## Setup & Run Locally
+## Quick Start (Local)
 
-### 1. Install dependencies
-```bash
-pip install -r requirements.txt
-```
+1. **Install dependencies**
+   ```bash
+   pip install -r requirements.txt
+   ```
 
-### 2. Create PostgreSQL database & schema
-Create a database named **`adbms project`** in pgAdmin (PostgreSQL), then run `schema.sql` in the Query Tool (tables are also auto-created on first run).
+2. **Create a PostgreSQL database**
+   Create a database (e.g. via pgAdmin) and optionally run `schema.sql` — tables and indexes are also created automatically on first request.
 
-### 3. Configure `.env`
-Copy `.env.example` to `.env` and fill in your PostgreSQL password:
-```env
-PG_HOST=localhost
-PG_PORT=5432
-PG_DB=adbms project
-PG_USER=postgres
-PG_PASSWORD=your_pgadmin_password_here
-```
+3. **Configure environment variables**
+   Copy `.env.example` to `.env` and fill in your own credentials:
+   ```env
+   PG_HOST=localhost
+   PG_PORT=5432
+   PG_DB=your_database_name
+   PG_USER=your_db_user
+   PG_PASSWORD=your_db_password
+   FLASK_SECRET_KEY=replace_with_a_long_random_secret
+   ```
+   *(Alternatively, set a single `DATABASE_URL=postgresql://...` for a cloud PostgreSQL database.)*
 
-### 4. Start the Flask server
-```bash
-python app.py
-```
-Open `http://127.0.0.1:5000` in your browser, create an account, click **Generate 120 Docs**, and start searching, summarizing, inspecting the inverted index/binary file, and exporting reports.
+4. **Run the server**
+   ```bash
+   python app.py
+   ```
+   Open `http://127.0.0.1:5000`.
 
 ---
 
 ## Deploy on Vercel
 
-1. Import this GitHub repository into [Vercel](https://vercel.com).
-2. Create a cloud PostgreSQL database (e.g., [Neon](https://neon.tech) or [Supabase](https://supabase.com)) — local `localhost` pgAdmin cannot be reached from Vercel.
+1. Import this repository into [Vercel](https://vercel.com).
+2. Provision a cloud PostgreSQL database (e.g. Neon or Supabase).
 3. Add these **Environment Variables** in Vercel Project Settings:
    - `DATABASE_URL` — your cloud PostgreSQL connection string (`postgresql://...?sslmode=require`)
-   - `FLASK_SECRET_KEY` — any long random secret string (keeps user sessions consistent across requests)
-4. Click **Deploy** — `vercel.json` automatically serves the Flask app and static files, and uses `/tmp/docupulse_data` for writable serverless storage (auto-rebuilding `ir_database.bin` from PostgreSQL on cold starts).
+   - `FLASK_SECRET_KEY` — a long random string (`python -c "import secrets; print(secrets.token_hex(24))"`)
+4. Deploy — `vercel.json` serves the Flask app and static assets automatically.
 
-> **Note:** On cloud hosting, local Windows folder paths (like `C:\docs`) cannot be accessed by the server. Use **Generate 120 Docs** or upload `.txt` files in the **Summarize** tab.
+> **Note:** On serverless cloud hosting, local desktop folder paths cannot be read by the server. Use **Generate 120 Docs** or upload `.txt` files directly in the **Summarize** tab.
 
 ---
 
-## API Routes
+## API Reference
 
 | Method | Route | Description |
 | :--- | :--- | :--- |
-| `GET` | `/` | Serve web dashboard & login UI |
-| `GET` | `/api/auth/me` | Check current login session |
-| `POST` | `/api/auth/register` | Create user account (PBKDF2-SHA256) |
-| `POST` | `/api/auth/login` | Authenticate & start session |
-| `POST` | `/api/auth/logout` | Clear session |
-| `POST` | `/api/generate` | Generate 120 `.txt` docs & build DB + binary index |
-| `POST` | `/api/index-folder` | Index a custom local `.txt` folder |
-| `GET` | `/api/search?q=<terms>` | Ranked search via PostgreSQL B-Tree inverted index |
-| `POST` | `/api/summarize` | Summarize pasted text or uploaded `.txt` file |
-| `GET` | `/api/documents` | List current user's stored documents |
-| `GET` | `/api/index` | Inspect current user's inverted index postings |
-| `GET` | `/api/binary` | Inspect current user's `ir_database.bin` metadata |
-| `POST` | `/api/export` | Stream `.docx`, `.pdf`, `.txt`, or `.csv` report |
+| `GET` | `/` | Render login & dashboard interface |
+| `GET` | `/api/auth/me` | Check active session |
+| `POST` | `/api/auth/register` | Create user account |
+| `POST` | `/api/auth/login` | Sign in and start persistent session |
+| `POST` | `/api/auth/logout` | Sign out and clear session |
+| `POST` | `/api/generate` | Generate & index 120 sample documents |
+| `POST` | `/api/index-folder` | Index a local folder of `.txt` files |
+| `GET` | `/api/search?q=<terms>` | Ranked search via B-Tree inverted index |
+| `POST` | `/api/summarize` | Summarize text or uploaded `.txt` file |
+| `GET` | `/api/documents` | List current user's documents |
+| `DELETE` | `/api/documents/<doc_id>` | Delete a document & cascade its postings |
+| `GET` | `/api/analytics` | Corpus KPI stats & bar chart datasets |
+| `GET` | `/api/index` | Inspect inverted index postings lists |
+| `GET` | `/api/binary` | Inspect `IRDB01` binary index metadata |
+| `POST` | `/api/export` | Generate & stream DOCX, PDF, TXT, or CSV report |
 
 ---
 
-## License
+## Authors & License
 
-Licensed under the [MIT License](LICENSE).
+Built for **Advanced Database Systems (Project 10)** by **Syed M. Arham** and **Syed Maaz Ahmed**.  
+Released under the [MIT License](LICENSE).
