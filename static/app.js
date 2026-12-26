@@ -10,6 +10,9 @@ let exportContext = { title: "DocuPulse IR - Report", query: "", results: [] };
 
 const DOCS_PER_PAGE = 10;
 let docsCurrentPage = 1;
+const INDEX_PER_PAGE = 10;
+let indexCurrentPage = 1;
+let lastIndexEntries = [];
 
 const TOUR_SLIDES = [
   {
@@ -73,6 +76,8 @@ function clearUserState() {
   lastDocsList = [];
   lastSingleSummary = null;
   docsCurrentPage = 1;
+  indexCurrentPage = 1;
+  lastIndexEntries = [];
   $("searchResults").innerHTML = "";
   $("searchMeta").textContent = "";
   $("searchInput").value = "";
@@ -92,6 +97,7 @@ function clearUserState() {
   $("kpiPostings").textContent = "0";
   $("kpiAvgKw").textContent = "0";
   $("indexTableBody").innerHTML = "";
+  $("indexPagination").classList.add("hidden");
   $("binaryMetaBox").textContent = "";
   $("setupFeedback").classList.add("hidden");
   $("customFolderInput").value = "";
@@ -323,6 +329,7 @@ $("btnGenerate120").addEventListener("click", async () => {
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || "Failed to generate corpus.");
     docsCurrentPage = 1;
+    indexCurrentPage = 1;
     showFeedback(
       fb,
       `${data.message} (${data.documents_indexed} docs, ${data.postings_created} postings, ${data.binary_bytes} bytes in ${data.binary_file})`
@@ -354,6 +361,7 @@ $("btnIndexFolder").addEventListener("click", async () => {
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || "Indexing failed.");
     docsCurrentPage = 1;
+    indexCurrentPage = 1;
     showFeedback(fb, `${data.message} (${data.postings_created} postings, ${data.binary_bytes} bytes)`);
     loadQuickSuggestions();
   } catch (err) {
@@ -639,10 +647,80 @@ async function loadAnalytics() {
 
 $("btnRefreshAnalytics").addEventListener("click", loadAnalytics);
 
-// ============ INDEX & BINARY TAB ============
-async function loadIndexAndBinary() {
+// ============ INDEX & BINARY TAB (10/PAGE PAGINATION) ============
+function renderIndexPage() {
+  const tbody = $("indexTableBody");
+  const pagEl = $("indexPagination");
+  const infoEl = $("indexPageInfo");
+  const ctrlEl = $("indexPageControls");
+
+  const total = lastIndexEntries.length;
+  if (total === 0) {
+    tbody.innerHTML = `<tr><td colspan="3">Inverted index is empty for your account.</td></tr>`;
+    pagEl.classList.add("hidden");
+    return;
+  }
+
+  const totalPages = Math.ceil(total / INDEX_PER_PAGE);
+  if (indexCurrentPage > totalPages) indexCurrentPage = totalPages;
+  if (indexCurrentPage < 1) indexCurrentPage = 1;
+
+  const startIdx = (indexCurrentPage - 1) * INDEX_PER_PAGE;
+  const endIdx = Math.min(startIdx + INDEX_PER_PAGE, total);
+  const slice = lastIndexEntries.slice(startIdx, endIdx);
+
+  tbody.innerHTML = slice
+    .map((entry) => {
+      const postingsStr = entry.postings
+        .map((p) => `${p.doc_id} (${p.tfidf_score})`)
+        .join(", ");
+      return `
+        <tr>
+          <td><strong>${escapeHtml(entry.keyword)}</strong></td>
+          <td>${entry.doc_count}</td>
+          <td>${escapeHtml(postingsStr)}</td>
+        </tr>`;
+    })
+    .join("");
+
+  infoEl.textContent = `Showing ${startIdx + 1}-${endIdx} of ${total} keywords (Page ${indexCurrentPage} of ${totalPages})`;
+
+  if (totalPages <= 1) {
+    ctrlEl.innerHTML = "";
+  } else {
+    const nums = buildPageNumbers(indexCurrentPage, totalPages);
+    const numButtons = nums
+      .map((n) =>
+        n === "..."
+          ? `<span class="page-ellipsis">...</span>`
+          : `<button class="page-btn ${n === indexCurrentPage ? "active" : ""}" data-page="${n}" type="button">${n}</button>`
+      )
+      .join("");
+
+    ctrlEl.innerHTML = `
+      <button class="page-btn" data-page="${indexCurrentPage - 1}" type="button" ${indexCurrentPage === 1 ? "disabled" : ""}>Prev</button>
+      ${numButtons}
+      <button class="page-btn" data-page="${indexCurrentPage + 1}" type="button" ${indexCurrentPage === totalPages ? "disabled" : ""}>Next</button>
+    `;
+
+    ctrlEl.querySelectorAll(".page-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = Number(btn.dataset.page);
+        if (target >= 1 && target <= totalPages && target !== indexCurrentPage) {
+          indexCurrentPage = target;
+          renderIndexPage();
+        }
+      });
+    });
+  }
+
+  pagEl.classList.remove("hidden");
+}
+
+async function loadIndexAndBinary(resetPage = false) {
   const tbody = $("indexTableBody");
   const binBox = $("binaryMetaBox");
+  if (resetPage) indexCurrentPage = 1;
   tbody.innerHTML = `<tr><td colspan="3">Loading your inverted index...</td></tr>`;
   try {
     const [idxRes, binRes] = await Promise.all([
@@ -665,30 +743,15 @@ async function loadIndexAndBinary() {
       binBox.textContent = "Your private ir_database.bin has not been generated yet.";
     }
 
-    const entries = idxData.index || [];
-    if (entries.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="3">Inverted index is empty for your account.</td></tr>`;
-      return;
-    }
-    tbody.innerHTML = entries
-      .map((entry) => {
-        const postingsStr = entry.postings
-          .map((p) => `${p.doc_id} (${p.tfidf_score})`)
-          .join(", ");
-        return `
-          <tr>
-            <td><strong>${escapeHtml(entry.keyword)}</strong></td>
-            <td>${entry.doc_count}</td>
-            <td>${escapeHtml(postingsStr)}</td>
-          </tr>`;
-      })
-      .join("");
+    lastIndexEntries = idxData.index || [];
+    renderIndexPage();
   } catch (err) {
     tbody.innerHTML = `<tr><td colspan="3">Error: ${escapeHtml(err.message)}</td></tr>`;
+    $("indexPagination").classList.add("hidden");
   }
 }
 
-$("btnRefreshIndex").addEventListener("click", loadIndexAndBinary);
+$("btnRefreshIndex").addEventListener("click", () => loadIndexAndBinary(true));
 
 // ============ UNIFIED GLOBAL EXPORT MODAL ============
 $("btnGlobalExport").addEventListener("click", async () => {
