@@ -1,0 +1,388 @@
+"""
+PostgreSQL (pgAdmin) Persistence, User Auth & Per-User Isolated Search Layer.
+Database: 'adbms project' (configurable via .env or environment variables).
+Tables: users, documents, inverted_index + B-Tree index idx_inverted_keyword(user_id, keyword).
+"""
+
+import os
+import hashlib
+import hmac
+import psycopg2
+from ir_engine import merge_sort
+
+
+def load_db_config():
+    """Load PostgreSQL config from .env file (custom parser) and environment variables."""
+    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    file_vars = {}
+    if os.path.exists(env_path):
+        with open(env_path, "r", encoding="utf-8") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                eq_idx = line.index("=")
+                k = line[:eq_idx].strip()
+                v = line[eq_idx + 1:].strip().strip('"').strip("'")
+                file_vars[k] = v
+
+    def get_val(key, default):
+        return os.environ.get(key, file_vars.get(key, default))
+
+    return {
+        "host": get_val("PG_HOST", "localhost"),
+        "port": int(get_val("PG_PORT", "5432")),
+        "dbname": get_val("PG_DB", "adbms project"),
+        "user": get_val("PG_USER", "postgres"),
+        "password": get_val("PG_PASSWORD", ""),
+    }
+
+
+def get_connection():
+    """Open a new PostgreSQL connection using loaded configuration."""
+    cfg = load_db_config()
+    return psycopg2.connect(
+        host=cfg["host"],
+        port=cfg["port"],
+        dbname=cfg["dbname"],
+        user=cfg["user"],
+        password=cfg["password"],
+    )
+
+
+def hash_password(password):
+    """Hash password with PBKDF2-HMAC-SHA256 and a random 16-byte salt (stdlib only)."""
+    salt = os.urandom(16).hex()
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("ascii"), 100000).hex()
+    return f"{salt}:{dk}"
+
+
+def verify_password(password, stored_hash):
+    """Verify password against stored salt:hash using constant-time comparison."""
+    if ":" not in stored_hash:
+        return False
+    salt, expected_dk = stored_hash.split(":", 1)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("ascii"), 100000).hex()
+    return hmac.compare_digest(dk, expected_dk)
+
+
+def init_schema():
+    """Create users, documents & inverted_index tables and B-Tree index if missing."""
+    conn = get_connection()
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS users (
+                        user_id SERIAL PRIMARY KEY,
+                        username VARCHAR(120) UNIQUE NOT NULL,
+                        password_hash TEXT NOT NULL,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    );
+                    """
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS documents (
+                        id SERIAL PRIMARY KEY,
+                        user_id INTEGER NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+                        doc_id VARCHAR(20) NOT NULL,
+                        filename TEXT NOT NULL,
+                        filepath TEXT NOT NULL,
+                        keywords TEXT NOT NULL,
+                        summary TEXT NOT NULL,
+                        UNIQUE (user_id, doc_id)
+                    );
+                    """
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS inverted_index (
+                        id SERIAL PRIMARY KEY,
+                        user_id INTEGER NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+                        keyword VARCHAR(100) NOT NULL,
+                        doc_id VARCHAR(20) NOT NULL,
+                        tfidf_score DOUBLE PRECISION NOT NULL
+                    );
+                    """
+                )
+                cur.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_inverted_keyword
+                    ON inverted_index(user_id, keyword);
+                    """
+                )
+    finally:
+        conn.close()
+
+
+def create_user(username, password):
+    """Register a new user account. Raises ValueError if username already exists."""
+    clean_user = username.strip().lower()
+    if len(clean_user) < 3:
+        raise ValueError("Username must be at least 3 characters.")
+    if len(password) < 4:
+        raise ValueError("Password must be at least 4 characters.")
+
+    init_schema()
+    pw_hash = hash_password(password)
+    conn = get_connection()
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT user_id FROM users WHERE username = %s;", (clean_user,))
+                if cur.fetchone():
+                    raise ValueError("Username already exists. Please choose another or log in.")
+                cur.execute(
+                    "INSERT INTO users (username, password_hash) VALUES (%s, %s) RETURNING user_id;",
+                    (clean_user, pw_hash),
+                )
+                user_id = cur.fetchone()[0]
+                return {"user_id": user_id, "username": clean_user}
+    finally:
+        conn.close()
+
+
+def authenticate_user(username, password):
+    """Verify credentials and return {'user_id', 'username'} or None."""
+    clean_user = username.strip().lower()
+    init_schema()
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT user_id, username, password_hash FROM users WHERE username = %s;",
+                (clean_user,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            user_id, uname, stored_hash = row
+            if verify_password(password, stored_hash):
+                return {"user_id": user_id, "username": uname}
+            return None
+    finally:
+        conn.close()
+
+
+def replace_corpus(user_id, docs, postings):
+    """Replace all documents and inverted_index rows for a specific user_id."""
+    init_schema()
+    conn = get_connection()
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM inverted_index WHERE user_id = %s;", (user_id,))
+                cur.execute("DELETE FROM documents WHERE user_id = %s;", (user_id,))
+                for doc in docs:
+                    cur.execute(
+                        """
+                        INSERT INTO documents (user_id, doc_id, filename, filepath, keywords, summary)
+                        VALUES (%s, %s, %s, %s, %s, %s);
+                        """,
+                        (
+                            user_id,
+                            doc["doc_id"],
+                            doc["filename"],
+                            doc["filepath"],
+                            doc["keywords"],
+                            doc["summary"],
+                        ),
+                    )
+
+                for post in postings:
+                    cur.execute(
+                        """
+                        INSERT INTO inverted_index (user_id, keyword, doc_id, tfidf_score)
+                        VALUES (%s, %s, %s, %s);
+                        """,
+                        (user_id, post["keyword"], post["doc_id"], post["tfidf_score"]),
+                    )
+    finally:
+        conn.close()
+
+
+def add_single_document(user_id, doc, postings):
+    """Insert or update a single summarized document and its postings for user_id."""
+    init_schema()
+    conn = get_connection()
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM inverted_index WHERE user_id = %s AND doc_id = %s;",
+                    (user_id, doc["doc_id"]),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO documents (user_id, doc_id, filename, filepath, keywords, summary)
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (user_id, doc_id) DO UPDATE SET
+                        filename = EXCLUDED.filename,
+                        filepath = EXCLUDED.filepath,
+                        keywords = EXCLUDED.keywords,
+                        summary = EXCLUDED.summary;
+                    """,
+                    (
+                        user_id,
+                        doc["doc_id"],
+                        doc["filename"],
+                        doc["filepath"],
+                        doc["keywords"],
+                        doc["summary"],
+                    ),
+                )
+                for post in postings:
+                    cur.execute(
+                        """
+                        INSERT INTO inverted_index (user_id, keyword, doc_id, tfidf_score)
+                        VALUES (%s, %s, %s, %s);
+                        """,
+                        (user_id, post["keyword"], doc["doc_id"], post["tfidf_score"]),
+                    )
+    finally:
+        conn.close()
+
+
+def search_keywords(user_id, query_tokens):
+    """
+    Search a specific user's PostgreSQL inverted_index using B-Tree index idx_inverted_keyword.
+    Aggregates TF-IDF scores for multi-word queries and ranks via custom Merge Sort.
+    """
+    if not query_tokens:
+        return []
+
+    init_schema()
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            placeholders = ", ".join(["%s"] * len(query_tokens))
+            sql = f"""
+                SELECT i.keyword, i.tfidf_score,
+                       d.doc_id, d.filename, d.filepath, d.keywords, d.summary
+                FROM inverted_index i
+                JOIN documents d
+                  ON i.doc_id = d.doc_id AND i.user_id = d.user_id
+                WHERE i.user_id = %s AND i.keyword IN ({placeholders});
+            """
+            cur.execute(sql, (user_id, *query_tokens))
+            rows = cur.fetchall()
+    finally:
+        conn.close()
+
+    doc_scores = {}
+    for kw, score, doc_id, filename, filepath, keywords, summary in rows:
+        if doc_id not in doc_scores:
+            doc_scores[doc_id] = {
+                "doc_id": doc_id,
+                "filename": filename,
+                "filepath": filepath,
+                "keywords": keywords,
+                "summary": summary,
+                "score": 0.0,
+                "matched_terms": [],
+            }
+        doc_scores[doc_id]["score"] += float(score)
+        if kw not in doc_scores[doc_id]["matched_terms"]:
+            doc_scores[doc_id]["matched_terms"].append(kw)
+
+    sortable = []
+    for doc_id, info in doc_scores.items():
+        info["score"] = round(info["score"], 6)
+        sortable.append((doc_id, info["score"], info))
+
+    sorted_items = merge_sort(sortable, key_index=1, descending=True)
+    return [item[2] for item in sorted_items]
+
+
+def get_all_documents(user_id):
+    """Return all stored documents for a specific user ordered by doc_id."""
+    init_schema()
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT doc_id, filename, filepath, keywords, summary
+                FROM documents
+                WHERE user_id = %s
+                ORDER BY doc_id ASC;
+                """,
+                (user_id,),
+            )
+            rows = cur.fetchall()
+    finally:
+        conn.close()
+
+    return [
+        {
+            "doc_id": r[0],
+            "filename": r[1],
+            "filepath": r[2],
+            "keywords": r[3],
+            "summary": r[4],
+        }
+        for r in rows
+    ]
+
+
+def get_inverted_index(user_id):
+    """Return all inverted index postings for a specific user grouped by keyword."""
+    init_schema()
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT keyword, doc_id, tfidf_score
+                FROM inverted_index
+                WHERE user_id = %s
+                ORDER BY keyword ASC, tfidf_score DESC;
+                """,
+                (user_id,),
+            )
+            rows = cur.fetchall()
+    finally:
+        conn.close()
+
+    grouped = {}
+    for keyword, doc_id, score in rows:
+        if keyword not in grouped:
+            grouped[keyword] = []
+        grouped[keyword].append({
+            "doc_id": doc_id,
+            "tfidf_score": round(float(score), 6),
+        })
+
+    return [
+        {"keyword": kw, "postings": postings, "doc_count": len(postings)}
+        for kw, postings in grouped.items()
+    ]
+
+
+def get_corpus_stats(user_id):
+    """Return total document count and keyword document frequencies for a specific user."""
+    init_schema()
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM documents WHERE user_id = %s;", (user_id,))
+            total_docs = cur.fetchone()[0]
+            cur.execute(
+                """
+                SELECT keyword, COUNT(DISTINCT doc_id)
+                FROM inverted_index
+                WHERE user_id = %s
+                GROUP BY keyword;
+                """,
+                (user_id,),
+            )
+            freq_rows = cur.fetchall()
+    finally:
+        conn.close()
+
+    doc_freq = {}
+    for kw, cnt in freq_rows:
+        doc_freq[kw] = cnt
+    return doc_freq, total_docs

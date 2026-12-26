@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DocuPulse IR</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <!-- LOGIN / SIGN UP -->
+  <section id="authScreen" class="auth-wrapper">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <span class="brand-dot"></span>
+        <h1>DocuPulse IR</h1>
+      </div>
+      <p class="muted">Private document search, summarization &amp; export</p>
+
+      <div class="auth-tabs">
+        <button id="authTabLogin" class="auth-tab active" type="button">Login</button>
+        <button id="authTabRegister" class="auth-tab" type="button">Sign Up</button>
+      </div>
+
+      <form id="authForm" class="auth-form">
+        <label>
+          <span>Email or Username</span>
+          <input id="authUsername" type="text" placeholder="arham@gmail.com" required minlength="3" />
+        </label>
+        <label>
+          <span>Password</span>
+          <input id="authPassword" type="password" placeholder="••••••••" required minlength="4" />
+        </label>
+        <button id="authSubmitBtn" type="submit" class="btn btn-primary full-width">Login</button>
+      </form>
+      <div id="authFeedback" class="feedback hidden"></div>
+    </div>
+  </section>
+
+  <!-- APP SHELL -->
+  <div id="appShell" class="hidden">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand-row">
+          <span class="brand-dot"></span>
+          <h1>DocuPulse IR</h1>
+        </div>
+        <div class="user-actions">
+          <span id="userBadge" class="user-pill"></span>
+          <button id="btnGlobalExport" class="btn btn-accent btn-sm" type="button">Export</button>
+          <button id="btnLogout" class="btn btn-ghost btn-sm" type="button">Logout</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <!-- Corpus Controls -->
+      <section class="card setup-bar">
+        <div class="setup-actions">
+          <button id="btnGenerate120" class="btn btn-primary" type="button">
+            Generate 120 Docs
+          </button>
+          <div class="folder-group">
+            <input id="customFolderInput" type="text" placeholder="Custom .txt folder path (e.g. C:\docs)" />
+            <button id="btnIndexFolder" class="btn btn-secondary" type="button">Index Folder</button>
+          </div>
+        </div>
+        <div id="setupFeedback" class="feedback hidden"></div>
+      </section>
+
+      <!-- Tabs -->
+      <nav class="tabs" aria-label="Main sections">
+        <button class="tab-btn active" data-tab="tab-search" type="button">Search</button>
+        <button class="tab-btn" data-tab="tab-summarize" type="button">Summarize</button>
+        <button class="tab-btn" data-tab="tab-documents" type="button">Documents</button>
+        <button class="tab-btn" data-tab="tab-index" type="button">Index &amp; Binary</button>
+      </nav>
+
+      <!-- TAB 1: SEARCH -->
+      <section id="tab-search" class="tab-panel active">
+        <div class="card">
+          <div class="search-row">
+            <input id="searchInput" type="text" placeholder="Search keywords (e.g. encryption, btree, bicycle)..." />
+            <button id="btnSearch" class="btn btn-primary" type="button">Search</button>
+          </div>
+          <div id="searchMeta" class="meta-line"></div>
+        </div>
+        <div id="searchResults" class="results-list"></div>
+      </section>
+
+      <!-- TAB 2: SUMMARIZE -->
+      <section id="tab-summarize" class="tab-panel">
+        <div class="card">
+          <div class="summarize-controls">
+            <label class="file-upload-label">
+              <span>Upload .txt File</span>
+              <input id="txtFileInput" type="file" accept=".txt" />
+            </label>
+            <span id="selectedFileName" class="muted">No file selected</span>
+          </div>
+
+          <input id="summarizeFilename" type="text" class="full-input" placeholder="Filename (optional, e.g. bicycle.txt)" />
+          <textarea id="summarizeTextarea" rows="7" placeholder="Paste single or multi-paragraph text here..."></textarea>
+
+          <div class="summarize-footer">
+            <label class="checkbox-label">
+              <input id="saveToDbCheckbox" type="checkbox" checked />
+              Save to my database
+            </label>
+            <button id="btnSummarize" class="btn btn-primary" type="button">Summarize</button>
+          </div>
+
+          <div id="summarizeOutput" class="summarize-result hidden"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: DOCUMENTS -->
+      <section id="tab-documents" class="tab-panel">
+        <div class="card">
+          <div class="panel-header">
+            <h2>My Documents</h2>
+            <button id="btnRefreshDocs" class="btn btn-secondary btn-sm" type="button">Refresh</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>File</th>
+                  <th>Top 5 Keywords</th>
+                  <th>Summary</th>
+                </tr>
+              </thead>
+              <tbody id="docsTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: INDEX & BINARY -->
+      <section id="tab-index" class="tab-panel">
+        <div class="card">
+          <div class="panel-header">
+            <h2>Inverted Index &amp; Binary</h2>
+            <button id="btnRefreshIndex" class="btn btn-secondary btn-sm" type="button">Refresh</button>
+          </div>
+          <div id="binaryMetaBox" class="binary-box"></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Keyword</th>
+                  <th>Docs</th>
+                  <th>Postings (doc_id : score)</th>
+                </tr>
+              </thead>
+              <tbody id="indexTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- EXPORT MODAL -->
+  <div id="exportModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Export Report</h3>
+        <button id="btnCloseModal" class="close-btn" type="button">&times;</button>
+      </div>
+      <p id="exportSummaryInfo" class="muted">Select format, then choose your save folder.</p>
+      <div class="format-grid">
+        <button class="format-card" data-format="docx" type="button">
+          <span class="fmt-icon fmt-docx">DOCX</span>
+          <span class="fmt-name">Word</span>
+        </button>
+        <button class="format-card" data-format="pdf" type="button">
+          <span class="fmt-icon fmt-pdf">PDF</span>
+          <span class="fmt-name">PDF</span>
+        </button>
+        <button class="format-card" data-format="txt" type="button">
+          <span class="fmt-icon fmt-txt">TXT</span>
+          <span class="fmt-name">Text</span>
+        </button>
+        <button class="format-card" data-format="csv" type="button">
+          <span class="fmt-icon fmt-csv">CSV</span>
+          <span class="fmt-name">CSV</span>
+        </button>
+      </div>
+      <div id="exportStatus" class="feedback hidden"></div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

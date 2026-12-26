@@ -1,0 +1,16 @@
+# Secrets & environment
+.env
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Generated runtime data & binary storage
+data/
+*.bin
+
+# Editor & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
