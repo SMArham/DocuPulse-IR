@@ -55,6 +55,11 @@ def get_connection():
     cfg = load_db_config()
     if cfg["database_url"]:
         return psycopg2.connect(cfg["database_url"], connect_timeout=10)
+    if os.environ.get("VERCEL"):
+        raise RuntimeError(
+            "Cloud PostgreSQL is not configured on Vercel. "
+            "Add DATABASE_URL (from Neon or Supabase) in Vercel -> Settings -> Environment Variables, then redeploy."
+        )
     return psycopg2.connect(
         host=cfg["host"],
         port=cfg["port"],
