@@ -346,6 +346,8 @@ def api_summarize():
             uploaded = request.files.get("file")
             if uploaded and uploaded.filename:
                 filename = uploaded.filename
+                if not filename.lower().endswith(".txt"):
+                    return jsonify({"ok": False, "error": "Only .txt files are supported."}), 400
                 text = uploaded.read().decode("utf-8", errors="replace")
             if not text:
                 text = request.form.get("text", "")
