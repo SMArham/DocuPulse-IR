@@ -187,21 +187,6 @@ def generate_corpus_docs(count=120):
     return generated
 
 
-def generate_corpus(output_dir, count=120):
-    """
-    Generate `count` (default 120) distinct multi-sentence .txt files on disk
-    named doc_001.txt through doc_120.txt in `output_dir`.
-    """
-    os.makedirs(output_dir, exist_ok=True)
-    generated = generate_corpus_docs(count=count)
-    for doc in generated:
-        filepath = os.path.join(output_dir, doc["filename"])
-        with open(filepath, "w", encoding="utf-8") as f:
-            f.write(doc["text"])
-        doc["filepath"] = filepath
-    return generated
-
-
 def load_txt_folder(folder_path):
     """
     Load all .txt files from a custom local folder path.

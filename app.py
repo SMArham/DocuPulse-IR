@@ -174,27 +174,6 @@ def api_logout():
     return jsonify({"ok": True})
 
 
-@app.route("/api/health")
-@login_required
-def api_health():
-    try:
-        user_id = session["user_id"]
-        doc_freq, total_docs = db.get_corpus_stats(user_id)
-        bin_info = binary_storage.read_binary_db(_user_binary_path(user_id))
-        return jsonify({
-            "ok": True,
-            "db_connected": True,
-            "username": session["username"],
-            "total_documents": total_docs,
-            "unique_keywords": len(doc_freq),
-            "binary_exists": bin_info["exists"],
-            "binary_records": bin_info["record_count"],
-            "binary_bytes": bin_info["file_size"],
-        })
-    except Exception as exc:
-        return jsonify({"ok": False, "db_connected": False, "error": str(exc)}), 500
-
-
 @app.route("/api/generate", methods=["POST"])
 @login_required
 def api_generate():

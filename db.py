@@ -138,15 +138,6 @@ def _ensure_schema(conn):
     _schema_initialized = True
 
 
-def init_schema():
-    """Explicitly ensure tables & B-Tree index exist."""
-    conn = get_connection()
-    try:
-        _ensure_schema(conn)
-    finally:
-        conn.close()
-
-
 def create_user(username, password):
     """Register a new user account. Raises ValueError if invalid or already exists."""
     clean_user = username.strip().lower()
