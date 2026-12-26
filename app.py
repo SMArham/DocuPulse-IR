@@ -14,17 +14,19 @@ import corpus_generator
 import exporters
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+IS_VERCEL = bool(os.environ.get("VERCEL"))
+DATA_ROOT = os.path.join("/tmp", "docupulse_data") if IS_VERCEL else os.path.join(BASE_DIR, "data")
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY") or os.urandom(24)
 
 
 def _user_docs_dir(user_id):
-    return os.path.join(BASE_DIR, "data", "users", f"user_{user_id}", "docs")
+    return os.path.join(DATA_ROOT, "users", f"user_{user_id}", "docs")
 
 
 def _user_binary_path(user_id):
-    return os.path.join(BASE_DIR, "data", "users", f"user_{user_id}", "ir_database.bin")
+    return os.path.join(DATA_ROOT, "users", f"user_{user_id}", "ir_database.bin")
 
 
 def login_required(fn):
@@ -54,6 +56,11 @@ def _run_full_pipeline(user_id, raw_docs):
 @app.route("/")
 def home():
     return render_template("index.html")
+
+
+@app.route("/favicon.ico")
+def favicon():
+    return Response(status=204)
 
 
 @app.route("/api/auth/me", methods=["GET"])
@@ -159,6 +166,11 @@ def api_index_folder():
         stats = _run_full_pipeline(user_id, raw_docs)
         stats["message"] = f"Indexed {stats['documents_indexed']} .txt files from {folder_path}."
         return jsonify({"ok": True, **stats})
+    except FileNotFoundError as exc:
+        msg = str(exc)
+        if IS_VERCEL:
+            msg += " (On cloud hosting, use 'Generate 120 Docs' or upload .txt files in the Summarize tab.)"
+        return jsonify({"ok": False, "error": msg}), 400
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500
 
@@ -214,7 +226,12 @@ def api_index():
 def api_binary():
     try:
         user_id = session["user_id"]
-        info = binary_storage.read_binary_db(_user_binary_path(user_id))
+        bin_path = _user_binary_path(user_id)
+        if not os.path.exists(bin_path):
+            docs = db.get_all_documents(user_id)
+            if docs:
+                binary_storage.write_binary_db(bin_path, docs)
+        info = binary_storage.read_binary_db(bin_path)
         return jsonify({"ok": True, **info})
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500

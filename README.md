@@ -76,6 +76,19 @@ Open `http://127.0.0.1:5000` in your browser, create an account, click **Generat
 
 ---
 
+## Deploy on Vercel
+
+1. Import this GitHub repository into [Vercel](https://vercel.com).
+2. Create a cloud PostgreSQL database (e.g., [Neon](https://neon.tech) or [Supabase](https://supabase.com)) — local `localhost` pgAdmin cannot be reached from Vercel.
+3. Add these **Environment Variables** in Vercel Project Settings:
+   - `DATABASE_URL` — your cloud PostgreSQL connection string (`postgresql://...?sslmode=require`)
+   - `FLASK_SECRET_KEY` — any long random secret string (keeps user sessions consistent across requests)
+4. Click **Deploy** — `vercel.json` automatically serves the Flask app and static files, and uses `/tmp/docupulse_data` for writable serverless storage (auto-rebuilding `ir_database.bin` from PostgreSQL on cold starts).
+
+> **Note:** On cloud hosting, local Windows folder paths (like `C:\docs`) cannot be accessed by the server. Use **Generate 120 Docs** or upload `.txt` files in the **Summarize** tab.
+
+---
+
 ## API Routes
 
 | Method | Route | Description |

@@ -29,7 +29,16 @@ def load_db_config():
     def get_val(key, default):
         return os.environ.get(key, file_vars.get(key, default))
 
+    database_url = (
+        get_val("DATABASE_URL", "")
+        or get_val("POSTGRES_URL", "")
+        or get_val("POSTGRES_URL_NON_POOLING", "")
+    )
+    if database_url.startswith("postgres://"):
+        database_url = "postgresql://" + database_url[len("postgres://"):]
+
     return {
+        "database_url": database_url,
         "host": get_val("PG_HOST", "localhost"),
         "port": int(get_val("PG_PORT", "5432")),
         "dbname": get_val("PG_DB", "adbms project"),
@@ -39,8 +48,10 @@ def load_db_config():
 
 
 def get_connection():
-    """Open a new PostgreSQL connection using loaded configuration."""
+    """Open a new PostgreSQL connection using DATABASE_URL (cloud) or PG_* vars (local)."""
     cfg = load_db_config()
+    if cfg["database_url"]:
+        return psycopg2.connect(cfg["database_url"])
     return psycopg2.connect(
         host=cfg["host"],
         port=cfg["port"],
