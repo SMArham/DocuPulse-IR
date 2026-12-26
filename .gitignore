@@ -15,3 +15,7 @@ data/
 .DS_Store
 Thumbs.db
 .neon
+
+# Local academic proposal documents (kept locally, excluded from GitHub)
+Advanced_Database_Project_10_Proposal_v3.docx.md
+Advanced_Database_Project_10_Proposal_v3.docx.pdf
