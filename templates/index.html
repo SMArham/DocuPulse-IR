@@ -7,32 +7,100 @@
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
-  <!-- LOGIN / SIGN UP -->
+  <!-- LOGIN / SIGN UP (SPLIT-SCREEN LIGHT THEME) -->
   <section id="authScreen" class="auth-wrapper">
-    <div class="auth-card">
-      <div class="auth-brand">
-        <span class="brand-dot"></span>
-        <h1>DocuPulse IR</h1>
-      </div>
-      <p class="muted">Private document search, summarization &amp; export</p>
+    <div class="auth-shell">
+      <!-- Left Visual Showcase Panel -->
+      <div class="auth-hero">
+        <div class="hero-top">
+          <div class="brand-row hero-brand">
+            <span class="brand-logo" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                <polyline points="14 2 14 8 20 8"/>
+                <circle cx="11" cy="14" r="2.5"/>
+                <line x1="13" y1="16" x2="15.5" y2="18.5"/>
+              </svg>
+            </span>
+            <span class="brand-text">DocuPulse IR</span>
+          </div>
+          <h2 class="hero-title">Search smarter.<br />Summarize faster.</h2>
+          <p class="hero-subtitle">
+            Turn plain-text documents into an indexed, ranked, and exportable private workspace powered by custom TF-IDF &amp; PostgreSQL.
+          </p>
+        </div>
 
-      <div class="auth-tabs">
-        <button id="authTabLogin" class="auth-tab active" type="button">Login</button>
-        <button id="authTabRegister" class="auth-tab" type="button">Sign Up</button>
+        <!-- Clean Visual Mockup Card -->
+        <div class="hero-preview" aria-hidden="true">
+          <div class="preview-bar">
+            <span></span><span></span><span></span>
+          </div>
+          <div class="preview-search">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
+            <span>btree indexing</span>
+          </div>
+          <div class="preview-item">
+            <div class="preview-line-head">
+              <strong>doc_001.txt</strong>
+              <span class="preview-score">0.84</span>
+            </div>
+            <div class="preview-chips">
+              <span>btree</span><span>index</span><span>balanced</span>
+            </div>
+            <div class="preview-line"></div>
+          </div>
+          <div class="preview-item faded">
+            <div class="preview-line-head">
+              <strong>doc_042.txt</strong>
+              <span class="preview-score">0.61</span>
+            </div>
+            <div class="preview-line short"></div>
+          </div>
+        </div>
+
+        <ul class="hero-features">
+          <li>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>
+            Custom TF-IDF &amp; Merge Sort ranking
+          </li>
+          <li>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>
+            Private per-user PostgreSQL isolation
+          </li>
+          <li>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>
+            Export to DOCX, PDF, TXT &amp; CSV
+          </li>
+        </ul>
       </div>
 
-      <form id="authForm" class="auth-form">
-        <label>
-          <span>Email or Username</span>
-          <input id="authUsername" type="text" placeholder="arham@gmail.com" required minlength="3" />
-        </label>
-        <label>
-          <span>Password</span>
-          <input id="authPassword" type="password" placeholder="••••••••" required minlength="4" />
-        </label>
-        <button id="authSubmitBtn" type="submit" class="btn btn-primary full-width">Login</button>
-      </form>
-      <div id="authFeedback" class="feedback hidden"></div>
+      <!-- Right Form Panel -->
+      <div class="auth-panel">
+        <div class="auth-card">
+          <div class="auth-heading">
+            <h1 id="authHeadingTitle">Welcome back</h1>
+            <p id="authHeadingSub" class="muted">Sign in to access your private document workspace.</p>
+          </div>
+
+          <div class="auth-tabs" role="tablist">
+            <button id="authTabLogin" class="auth-tab active" type="button" role="tab">Login</button>
+            <button id="authTabRegister" class="auth-tab" type="button" role="tab">Sign Up</button>
+          </div>
+
+          <form id="authForm" class="auth-form">
+            <label>
+              <span>Email or Username</span>
+              <input id="authUsername" type="text" placeholder="you@example.com" autocomplete="username" required minlength="3" />
+            </label>
+            <label>
+              <span>Password</span>
+              <input id="authPassword" type="password" placeholder="Enter your password" autocomplete="current-password" required minlength="4" />
+            </label>
+            <button id="authSubmitBtn" type="submit" class="btn btn-primary full-width">Login</button>
+          </form>
+          <div id="authFeedback" class="feedback hidden"></div>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -41,13 +109,20 @@
     <header class="topbar">
       <div class="topbar-inner">
         <div class="brand-row">
-          <span class="brand-dot"></span>
+          <span class="brand-logo small" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+              <polyline points="14 2 14 8 20 8"/>
+              <circle cx="11" cy="14" r="2.5"/>
+              <line x1="13" y1="16" x2="15.5" y2="18.5"/>
+            </svg>
+          </span>
           <h1>DocuPulse IR</h1>
         </div>
         <div class="user-actions">
           <span id="userBadge" class="user-pill"></span>
-          <button id="btnGlobalExport" class="btn btn-accent btn-sm" type="button">Export</button>
-          <button id="btnLogout" class="btn btn-ghost btn-sm" type="button">Logout</button>
+          <button id="btnGlobalExport" class="btn btn-primary btn-sm" type="button">Export</button>
+          <button id="btnLogout" class="btn btn-secondary btn-sm" type="button">Logout</button>
         </div>
       </div>
     </header>
@@ -113,7 +188,7 @@
         </div>
       </section>
 
-      <!-- TAB 3: DOCUMENTS -->
+      <!-- TAB 3: DOCUMENTS (WITH 10-PER-PAGE PAGINATION) -->
       <section id="tab-documents" class="tab-panel">
         <div class="card">
           <div class="panel-header">
@@ -132,6 +207,10 @@
               </thead>
               <tbody id="docsTableBody"></tbody>
             </table>
+          </div>
+          <div id="docsPagination" class="pagination hidden">
+            <span id="docsPageInfo" class="pagination-info"></span>
+            <div id="docsPageControls" class="pagination-controls"></div>
           </div>
         </div>
       </section>
@@ -161,11 +240,32 @@
     </main>
   </div>
 
+  <!-- ONBOARDING TOUR CAROUSEL (SHOWN ON SIGN UP) -->
+  <div id="tourModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="tourTitle">
+    <div class="modal-card tour-card">
+      <div class="tour-header">
+        <span class="tour-badge">Quick Tour</span>
+        <button id="btnTourSkip" class="tour-skip-btn" type="button">Skip</button>
+      </div>
+
+      <div id="tourSlideIcon" class="tour-icon-wrap" aria-hidden="true"></div>
+      <h3 id="tourTitle" class="tour-title"></h3>
+      <p id="tourBody" class="tour-body"></p>
+
+      <div id="tourDots" class="tour-dots" aria-label="Tour progress"></div>
+
+      <div class="tour-footer">
+        <button id="btnTourPrev" class="btn btn-secondary btn-sm" type="button">Back</button>
+        <button id="btnTourNext" class="btn btn-primary btn-sm" type="button">Next</button>
+      </div>
+    </div>
+  </div>
+
   <!-- EXPORT MODAL -->
-  <div id="exportModal" class="modal hidden">
+  <div id="exportModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="exportTitle">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>Export Report</h3>
+        <h3 id="exportTitle">Export Report</h3>
         <button id="btnCloseModal" class="close-btn" type="button">&times;</button>
       </div>
       <p id="exportSummaryInfo" class="muted">Select format, then choose your save folder.</p>

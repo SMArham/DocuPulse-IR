@@ -1,11 +1,41 @@
-// Frontend Controller — Project 10 (Multi-User Isolated)
+// Frontend Controller — DocuPulse IR (Light Theme, Pagination & Onboarding Tour)
 
 let authMode = "login";
 let lastSearchResults = [];
 let lastSearchQuery = "";
 let lastDocsList = [];
 let lastSingleSummary = null;
-let exportContext = { title: "IR Search Report", query: "", results: [] };
+let exportContext = { title: "DocuPulse IR - Report", query: "", results: [] };
+
+// Pagination state (My Documents: 10 items per page)
+const DOCS_PER_PAGE = 10;
+let docsCurrentPage = 1;
+
+// Onboarding tour state (shown on Sign Up — industry standard)
+const TOUR_SLIDES = [
+  {
+    title: "Welcome to DocuPulse IR",
+    body: "Your private workspace to store, search, summarize, and export plain-text documents.",
+    icon: `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>`,
+  },
+  {
+    title: "Generate or Upload Docs",
+    body: "Click 'Generate 120 Docs' to build a ready corpus, or upload .txt files and paste paragraphs in Summarize.",
+    icon: `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`,
+  },
+  {
+    title: "Instant Keyword Search",
+    body: "Search across your indexed documents ranked by TF-IDF scores using PostgreSQL's B-Tree index.",
+    icon: `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`,
+  },
+  {
+    title: "Export in Any Format",
+    body: "Use the top Export button anytime to save your reports as DOCX, PDF, TXT, or CSV to any folder.",
+    icon: `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
+  },
+];
+let tourIndex = 0;
+let currentUserId = null;
 
 const $ = (id) => document.getElementById(id);
 
@@ -38,10 +68,12 @@ function highlightText(text, terms) {
 }
 
 function clearUserState() {
+  currentUserId = null;
   lastSearchResults = [];
   lastSearchQuery = "";
   lastDocsList = [];
   lastSingleSummary = null;
+  docsCurrentPage = 1;
   $("searchResults").innerHTML = "";
   $("searchMeta").textContent = "";
   $("searchInput").value = "";
@@ -51,10 +83,12 @@ function clearUserState() {
   $("txtFileInput").value = "";
   $("summarizeOutput").classList.add("hidden");
   $("docsTableBody").innerHTML = "";
+  $("docsPagination").classList.add("hidden");
   $("indexTableBody").innerHTML = "";
   $("binaryMetaBox").textContent = "";
   $("setupFeedback").classList.add("hidden");
   $("customFolderInput").value = "";
+  $("tourModal").classList.add("hidden");
 }
 
 function showAuthScreen() {
@@ -63,28 +97,89 @@ function showAuthScreen() {
   $("authScreen").classList.remove("hidden");
 }
 
-async function showAppShell(user) {
+async function showAppShell(user, isNewSignup = false) {
+  currentUserId = user.user_id;
   $("authScreen").classList.add("hidden");
   $("appShell").classList.remove("hidden");
   $("userBadge").textContent = user.username;
+
+  if (isNewSignup) {
+    const seenKey = `docupulse_tour_seen_${user.user_id}`;
+    if (!localStorage.getItem(seenKey)) {
+      openTour();
+    }
+  }
 }
 
-// Auth UI handlers
-$("authTabLogin").addEventListener("click", () => {
-  authMode = "login";
-  $("authTabLogin").classList.add("active");
-  $("authTabRegister").classList.remove("active");
-  $("authSubmitBtn").textContent = "Login";
-  $("authFeedback").classList.add("hidden");
+// ============ ONBOARDING TOUR CAROUSEL ============
+function renderTourSlide() {
+  const slide = TOUR_SLIDES[tourIndex];
+  $("tourSlideIcon").innerHTML = slide.icon;
+  $("tourTitle").textContent = slide.title;
+  $("tourBody").textContent = slide.body;
+
+  $("tourDots").innerHTML = TOUR_SLIDES.map(
+    (_, idx) =>
+      `<button class="tour-dot ${idx === tourIndex ? "active" : ""}" data-slide="${idx}" type="button" aria-label="Slide ${idx + 1}"></button>`
+  ).join("");
+
+  $("tourDots").querySelectorAll(".tour-dot").forEach((dot) => {
+    dot.addEventListener("click", () => {
+      tourIndex = Number(dot.dataset.slide);
+      renderTourSlide();
+    });
+  });
+
+  $("btnTourPrev").disabled = tourIndex === 0;
+  $("btnTourNext").textContent = tourIndex === TOUR_SLIDES.length - 1 ? "Get Started" : "Next";
+}
+
+function openTour() {
+  tourIndex = 0;
+  renderTourSlide();
+  $("tourModal").classList.remove("hidden");
+}
+
+function closeTour() {
+  if (currentUserId !== null) {
+    localStorage.setItem(`docupulse_tour_seen_${currentUserId}`, "1");
+  }
+  $("tourModal").classList.add("hidden");
+}
+
+$("btnTourSkip").addEventListener("click", closeTour);
+$("btnTourPrev").addEventListener("click", () => {
+  if (tourIndex > 0) {
+    tourIndex -= 1;
+    renderTourSlide();
+  }
+});
+$("btnTourNext").addEventListener("click", () => {
+  if (tourIndex < TOUR_SLIDES.length - 1) {
+    tourIndex += 1;
+    renderTourSlide();
+  } else {
+    closeTour();
+  }
 });
 
-$("authTabRegister").addEventListener("click", () => {
-  authMode = "register";
-  $("authTabRegister").classList.add("active");
-  $("authTabLogin").classList.remove("active");
-  $("authSubmitBtn").textContent = "Create Account";
+// ============ AUTH ============
+function setAuthMode(mode) {
+  authMode = mode;
+  const isLogin = mode === "login";
+  $("authTabLogin").classList.toggle("active", isLogin);
+  $("authTabRegister").classList.toggle("active", !isLogin);
+  $("authHeadingTitle").textContent = isLogin ? "Welcome back" : "Create your account";
+  $("authHeadingSub").textContent = isLogin
+    ? "Sign in to access your private document workspace."
+    : "Start searching and summarizing your own documents.";
+  $("authSubmitBtn").textContent = isLogin ? "Login" : "Create Account";
+  $("authPassword").setAttribute("autocomplete", isLogin ? "current-password" : "new-password");
   $("authFeedback").classList.add("hidden");
-});
+}
+
+$("authTabLogin").addEventListener("click", () => setAuthMode("login"));
+$("authTabRegister").addEventListener("click", () => setAuthMode("register"));
 
 $("authForm").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -92,7 +187,8 @@ $("authForm").addEventListener("submit", async (e) => {
   const password = $("authPassword").value;
   const fb = $("authFeedback");
   const submitBtn = $("authSubmitBtn");
-  const endpoint = authMode === "login" ? "/api/auth/login" : "/api/auth/register";
+  const isRegister = authMode === "register";
+  const endpoint = isRegister ? "/api/auth/register" : "/api/auth/login";
 
   submitBtn.disabled = true;
   try {
@@ -105,7 +201,7 @@ $("authForm").addEventListener("submit", async (e) => {
     if (!data.ok) throw new Error(data.error || "Authentication failed.");
     $("authPassword").value = "";
     fb.classList.add("hidden");
-    await showAppShell(data.user);
+    await showAppShell(data.user, isRegister);
   } catch (err) {
     showFeedback(fb, err.message, true);
   } finally {
@@ -123,7 +219,7 @@ async function checkSession() {
     const res = await fetch("/api/auth/me");
     const data = await res.json();
     if (data.authenticated && data.user) {
-      await showAppShell(data.user);
+      await showAppShell(data.user, false);
     } else {
       showAuthScreen();
     }
@@ -132,11 +228,7 @@ async function checkSession() {
   }
 }
 
-async function refreshHealth() {
-  // Status badges removed for a cleaner UI; health check kept lightweight if needed.
-}
-
-// Tabs
+// ============ TABS ============
 document.querySelectorAll(".tab-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
     document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
@@ -144,27 +236,27 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.classList.add("active");
     $(btn.dataset.tab).classList.add("active");
 
-    if (btn.dataset.tab === "tab-documents") loadDocuments();
+    if (btn.dataset.tab === "tab-documents") loadDocuments(false);
     if (btn.dataset.tab === "tab-index") loadIndexAndBinary();
   });
 });
 
-// Generate 120 docs
+// ============ CORPUS ACTIONS ============
 $("btnGenerate120").addEventListener("click", async () => {
   const btn = $("btnGenerate120");
   const fb = $("setupFeedback");
   btn.disabled = true;
-  showFeedback(fb, "Generating 120 .txt documents, computing TF-IDF, writing your private ir_database.bin & PostgreSQL...");
+  showFeedback(fb, "Generating 120 .txt documents, computing TF-IDF, and indexing in PostgreSQL...");
   try {
     const res = await fetch("/api/generate", { method: "POST" });
     if (res.status === 401) return showAuthScreen();
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || "Failed to generate corpus.");
+    docsCurrentPage = 1;
     showFeedback(
       fb,
       `${data.message} (${data.documents_indexed} docs, ${data.postings_created} postings, ${data.binary_bytes} bytes in ${data.binary_file})`
     );
-    await refreshHealth();
   } catch (err) {
     showFeedback(fb, `Error: ${err.message}`, true);
   } finally {
@@ -172,7 +264,6 @@ $("btnGenerate120").addEventListener("click", async () => {
   }
 });
 
-// Index custom folder
 $("btnIndexFolder").addEventListener("click", async () => {
   const folderPath = $("customFolderInput").value.trim();
   const fb = $("setupFeedback");
@@ -190,14 +281,14 @@ $("btnIndexFolder").addEventListener("click", async () => {
     if (res.status === 401) return showAuthScreen();
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || "Indexing failed.");
+    docsCurrentPage = 1;
     showFeedback(fb, `${data.message} (${data.postings_created} postings, ${data.binary_bytes} bytes)`);
-    await refreshHealth();
   } catch (err) {
     showFeedback(fb, `Error: ${err.message}`, true);
   }
 });
 
-// Search
+// ============ SEARCH ============
 async function performSearch() {
   const q = $("searchInput").value.trim();
   const meta = $("searchMeta");
@@ -253,7 +344,7 @@ $("searchInput").addEventListener("keydown", (e) => {
   if (e.key === "Enter") performSearch();
 });
 
-// Summarize single .txt or multi-paragraph text
+// ============ SUMMARIZE ============
 $("txtFileInput").addEventListener("change", (e) => {
   const file = e.target.files[0];
   if (!file) return;
@@ -280,7 +371,7 @@ $("btnSummarize").addEventListener("click", async () => {
 
   if (!text) {
     out.classList.remove("hidden");
-    out.innerHTML = `<p style="color:#fca5a5;">Please paste text or choose a .txt file first.</p>`;
+    out.innerHTML = `<p style="color:#dc2626;margin:0;">Please paste text or choose a .txt file first.</p>`;
     return;
   }
 
@@ -309,25 +400,106 @@ $("btnSummarize").addEventListener("click", async () => {
 
     out.classList.remove("hidden");
     out.innerHTML = `
-      <p><strong>First-Sentence Summary:</strong> ${escapeHtml(data.summary)}</p>
-      <p><strong>Top 5 Keywords (TF-IDF + Merge Sort):</strong></p>
+      <p style="margin-top:0;"><strong>First-Sentence Summary:</strong> ${escapeHtml(data.summary)}</p>
+      <p style="margin-bottom:6px;"><strong>Top 5 Keywords (TF-IDF + Merge Sort):</strong></p>
       <div class="kw-row">${kwChips}</div>
-      <p class="hint">Filtered tokens: ${data.total_tokens} | Unique terms: ${data.unique_tokens}
-        ${data.saved_doc ? ` | Saved to your PostgreSQL &amp; ir_database.bin as <strong>${escapeHtml(data.saved_doc.doc_id)}</strong>` : ""}
+      <p class="muted" style="margin-bottom:0;">Filtered tokens: ${data.total_tokens} | Unique terms: ${data.unique_tokens}
+        ${data.saved_doc ? ` | Saved to PostgreSQL &amp; binary as <strong>${escapeHtml(data.saved_doc.doc_id)}</strong>` : ""}
       </p>
     `;
-    if (data.saved_doc) await refreshHealth();
   } catch (err) {
     out.classList.remove("hidden");
-    out.innerHTML = `<p style="color:#fca5a5;">Error: ${escapeHtml(err.message)}</p>`;
+    out.innerHTML = `<p style="color:#dc2626;margin:0;">Error: ${escapeHtml(err.message)}</p>`;
   } finally {
     btn.disabled = false;
   }
 });
 
-// Documents Tab
-async function loadDocuments() {
+// ============ DOCUMENTS TAB (10 PER PAGE PAGINATION) ============
+function buildPageNumbers(current, total) {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  const pages = [1];
+  if (current > 3) pages.push("...");
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  for (let p = start; p <= end; p++) pages.push(p);
+  if (current < total - 2) pages.push("...");
+  pages.push(total);
+  return pages;
+}
+
+function renderDocumentsPage() {
   const tbody = $("docsTableBody");
+  const pagEl = $("docsPagination");
+  const infoEl = $("docsPageInfo");
+  const ctrlEl = $("docsPageControls");
+
+  const total = lastDocsList.length;
+  if (total === 0) {
+    tbody.innerHTML = `<tr><td colspan="4">No documents stored for your account yet.</td></tr>`;
+    pagEl.classList.add("hidden");
+    return;
+  }
+
+  const totalPages = Math.ceil(total / DOCS_PER_PAGE);
+  if (docsCurrentPage > totalPages) docsCurrentPage = totalPages;
+  if (docsCurrentPage < 1) docsCurrentPage = 1;
+
+  const startIdx = (docsCurrentPage - 1) * DOCS_PER_PAGE;
+  const endIdx = Math.min(startIdx + DOCS_PER_PAGE, total);
+  const slice = lastDocsList.slice(startIdx, endIdx);
+
+  tbody.innerHTML = slice
+    .map(
+      (d) => `
+      <tr>
+        <td><strong>${escapeHtml(d.doc_id)}</strong></td>
+        <td>${escapeHtml(d.filename)}</td>
+        <td>${escapeHtml(d.keywords)}</td>
+        <td>${escapeHtml(d.summary)}</td>
+      </tr>`
+    )
+    .join("");
+
+  infoEl.textContent = `Showing ${startIdx + 1}-${endIdx} of ${total} documents (Page ${docsCurrentPage} of ${totalPages})`;
+
+  if (totalPages <= 1) {
+    ctrlEl.innerHTML = "";
+  } else {
+    const nums = buildPageNumbers(docsCurrentPage, totalPages);
+    const numButtons = nums
+      .map((n) =>
+        n === "..."
+          ? `<span class="page-ellipsis">...</span>`
+          : `<button class="page-btn ${n === docsCurrentPage ? "active" : ""}" data-page="${n}" type="button">${n}</button>`
+      )
+      .join("");
+
+    ctrlEl.innerHTML = `
+      <button class="page-btn" data-page="${docsCurrentPage - 1}" type="button" ${docsCurrentPage === 1 ? "disabled" : ""}>Prev</button>
+      ${numButtons}
+      <button class="page-btn" data-page="${docsCurrentPage + 1}" type="button" ${docsCurrentPage === totalPages ? "disabled" : ""}>Next</button>
+    `;
+
+    ctrlEl.querySelectorAll(".page-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = Number(btn.dataset.page);
+        if (target >= 1 && target <= totalPages && target !== docsCurrentPage) {
+          docsCurrentPage = target;
+          renderDocumentsPage();
+        }
+      });
+    });
+  }
+
+  pagEl.classList.remove("hidden");
+}
+
+async function loadDocuments(resetPage = false) {
+  const tbody = $("docsTableBody");
+  if (resetPage) docsCurrentPage = 1;
   tbody.innerHTML = `<tr><td colspan="4">Loading your documents...</td></tr>`;
   try {
     const res = await fetch("/api/documents");
@@ -335,29 +507,16 @@ async function loadDocuments() {
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || "Failed to load documents.");
     lastDocsList = data.documents || [];
-    if (lastDocsList.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="4">No documents stored for your account yet.</td></tr>`;
-      return;
-    }
-    tbody.innerHTML = lastDocsList
-      .map(
-        (d) => `
-        <tr>
-          <td><strong>${escapeHtml(d.doc_id)}</strong></td>
-          <td>${escapeHtml(d.filename)}</td>
-          <td>${escapeHtml(d.keywords)}</td>
-          <td>${escapeHtml(d.summary)}</td>
-        </tr>`
-      )
-      .join("");
+    renderDocumentsPage();
   } catch (err) {
     tbody.innerHTML = `<tr><td colspan="4">Error: ${escapeHtml(err.message)}</td></tr>`;
+    $("docsPagination").classList.add("hidden");
   }
 }
 
-$("btnRefreshDocs").addEventListener("click", loadDocuments);
+$("btnRefreshDocs").addEventListener("click", () => loadDocuments(true));
 
-// Inverted Index & Binary Tab
+// ============ INDEX & BINARY TAB ============
 async function loadIndexAndBinary() {
   const tbody = $("indexTableBody");
   const binBox = $("binaryMetaBox");
@@ -405,7 +564,7 @@ async function loadIndexAndBinary() {
 
 $("btnRefreshIndex").addEventListener("click", loadIndexAndBinary);
 
-// Unified Global Export Modal + File System Access API
+// ============ UNIFIED GLOBAL EXPORT MODAL ============
 $("btnGlobalExport").addEventListener("click", async () => {
   $("exportStatus").classList.add("hidden");
   $("exportModal").classList.remove("hidden");
@@ -421,7 +580,6 @@ $("btnGlobalExport").addEventListener("click", async () => {
     allDocs = lastDocsList || [];
   }
 
-  // Merge any unsaved single summary or search scores
   const scoreMap = {};
   for (const r of lastSearchResults) {
     scoreMap[r.doc_id] = r.score;
@@ -438,7 +596,9 @@ $("btnGlobalExport").addEventListener("click", async () => {
 
   exportContext = {
     title: "DocuPulse IR - Complete User Report",
-    query: lastSearchQuery ? `Search: ${lastSearchQuery} | Total Docs: ${combined.length}` : `All Stored Data (${combined.length} docs)`,
+    query: lastSearchQuery
+      ? `Search: ${lastSearchQuery} | Total Docs: ${combined.length}`
+      : `All Stored Data (${combined.length} docs)`,
     results: combined,
   };
 
