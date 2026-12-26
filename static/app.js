@@ -24,15 +24,17 @@ function escapeHtml(str) {
 }
 
 function highlightText(text, terms) {
-  let safe = escapeHtml(text);
-  if (!terms || terms.length === 0) return safe;
-  for (const term of terms) {
-    if (!term) continue;
-    const escapedTerm = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const regex = new RegExp(`(${escapedTerm})`, "gi");
-    safe = safe.replace(regex, "<mark>$1</mark>");
-  }
-  return safe;
+  const raw = String(text || "");
+  const cleanTerms = (terms || []).filter(Boolean);
+  if (cleanTerms.length === 0) return escapeHtml(raw);
+  const pattern = cleanTerms
+    .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|");
+  const regex = new RegExp(`(${pattern})`, "gi");
+  const parts = raw.split(regex);
+  return parts
+    .map((part, idx) => (idx % 2 === 1 ? `<mark>${escapeHtml(part)}</mark>` : escapeHtml(part)))
+    .join("");
 }
 
 function clearUserState() {
@@ -43,11 +45,16 @@ function clearUserState() {
   $("searchResults").innerHTML = "";
   $("searchMeta").textContent = "";
   $("searchInput").value = "";
+  $("summarizeTextarea").value = "";
+  $("summarizeFilename").value = "";
+  $("selectedFileName").textContent = "No file selected";
+  $("txtFileInput").value = "";
   $("summarizeOutput").classList.add("hidden");
   $("docsTableBody").innerHTML = "";
   $("indexTableBody").innerHTML = "";
   $("binaryMetaBox").textContent = "";
   $("setupFeedback").classList.add("hidden");
+  $("customFolderInput").value = "";
 }
 
 function showAuthScreen() {
@@ -84,8 +91,10 @@ $("authForm").addEventListener("submit", async (e) => {
   const username = $("authUsername").value.trim();
   const password = $("authPassword").value;
   const fb = $("authFeedback");
+  const submitBtn = $("authSubmitBtn");
   const endpoint = authMode === "login" ? "/api/auth/login" : "/api/auth/register";
 
+  submitBtn.disabled = true;
   try {
     const res = await fetch(endpoint, {
       method: "POST",
@@ -99,6 +108,8 @@ $("authForm").addEventListener("submit", async (e) => {
     await showAppShell(data.user);
   } catch (err) {
     showFeedback(fb, err.message, true);
+  } finally {
+    submitBtn.disabled = false;
   }
 });
 
@@ -140,7 +151,9 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
 
 // Generate 120 docs
 $("btnGenerate120").addEventListener("click", async () => {
+  const btn = $("btnGenerate120");
   const fb = $("setupFeedback");
+  btn.disabled = true;
   showFeedback(fb, "Generating 120 .txt documents, computing TF-IDF, writing your private ir_database.bin & PostgreSQL...");
   try {
     const res = await fetch("/api/generate", { method: "POST" });
@@ -154,6 +167,8 @@ $("btnGenerate120").addEventListener("click", async () => {
     await refreshHealth();
   } catch (err) {
     showFeedback(fb, `Error: ${err.message}`, true);
+  } finally {
+    btn.disabled = false;
   }
 });
 
@@ -242,10 +257,13 @@ $("searchInput").addEventListener("keydown", (e) => {
 $("txtFileInput").addEventListener("change", (e) => {
   const file = e.target.files[0];
   if (!file) return;
-  $("selectedFileName").textContent = file.name;
-  if (!$("summarizeFilename").value.trim()) {
-    $("summarizeFilename").value = file.name;
+  if (!file.name.toLowerCase().endsWith(".txt")) {
+    $("selectedFileName").textContent = "Only .txt files are supported";
+    e.target.value = "";
+    return;
   }
+  $("selectedFileName").textContent = file.name;
+  $("summarizeFilename").value = file.name;
   const reader = new FileReader();
   reader.onload = () => {
     $("summarizeTextarea").value = reader.result;
@@ -254,6 +272,7 @@ $("txtFileInput").addEventListener("change", (e) => {
 });
 
 $("btnSummarize").addEventListener("click", async () => {
+  const btn = $("btnSummarize");
   const text = $("summarizeTextarea").value.trim();
   const filename = $("summarizeFilename").value.trim() || "pasted_text.txt";
   const saveToDb = $("saveToDbCheckbox").checked;
@@ -265,6 +284,7 @@ $("btnSummarize").addEventListener("click", async () => {
     return;
   }
 
+  btn.disabled = true;
   try {
     const res = await fetch("/api/summarize", {
       method: "POST",
@@ -300,6 +320,8 @@ $("btnSummarize").addEventListener("click", async () => {
   } catch (err) {
     out.classList.remove("hidden");
     out.innerHTML = `<p style="color:#fca5a5;">Error: ${escapeHtml(err.message)}</p>`;
+  } finally {
+    btn.disabled = false;
   }
 });
 
@@ -345,6 +367,7 @@ async function loadIndexAndBinary() {
     if (idxRes.status === 401 || binRes.status === 401) return showAuthScreen();
     const idxData = await idxRes.json();
     const binData = await binRes.json();
+    if (!idxData.ok) throw new Error(idxData.error || "Failed to load inverted index.");
 
     if (binData.ok && binData.exists) {
       binBox.innerHTML = `

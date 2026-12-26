@@ -1,5 +1,6 @@
--- Project 10: Document Searching Using Keywords and Summaries
--- Run this in pgAdmin Query Tool on database: "adbms project"
+-- DocuPulse IR (Project 10: Document Searching Using Keywords and Summaries)
+-- Run in PostgreSQL (pgAdmin local "adbms project" or cloud Neon/Supabase).
+-- Note: db.py also auto-creates these tables safely on first run.
 
 CREATE TABLE IF NOT EXISTS users (
     user_id SERIAL PRIMARY KEY,
@@ -24,7 +25,8 @@ CREATE TABLE IF NOT EXISTS inverted_index (
     user_id INTEGER NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
     keyword VARCHAR(100) NOT NULL,
     doc_id VARCHAR(20) NOT NULL,
-    tfidf_score DOUBLE PRECISION NOT NULL
+    tfidf_score DOUBLE PRECISION NOT NULL,
+    FOREIGN KEY (user_id, doc_id) REFERENCES documents(user_id, doc_id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_inverted_keyword

@@ -19,6 +19,26 @@ DATA_ROOT = os.path.join("/tmp", "docupulse_data") if IS_VERCEL else os.path.joi
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY") or os.urandom(24)
+app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024  # 5 MB upload guard
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+if IS_VERCEL:
+    app.config["SESSION_COOKIE_SECURE"] = True
+
+
+def _sanitize_txt_filename(name):
+    """Prevent path traversal and enforce a safe .txt filename without regex."""
+    base = os.path.basename((name or "").replace("\\", "/")).strip()
+    cleaned = []
+    for ch in base:
+        if ch.isalnum() or ch in ("-", "_", ".", " "):
+            cleaned.append(ch)
+    safe = "".join(cleaned).strip(". ")
+    if not safe:
+        safe = "document.txt"
+    if not safe.lower().endswith(".txt"):
+        safe += ".txt"
+    return safe[:120]
 
 
 def _user_docs_dir(user_id):
@@ -272,14 +292,12 @@ def api_summarize():
 
         saved_doc = None
         if save_to_db:
-            existing = db.get_all_documents(user_id)
-            next_num = len(existing) + 1
-            doc_id = f"doc_{next_num:03d}"
+            doc_id = db.get_next_doc_id(user_id)
             kw_str = ", ".join(result["keywords"])
 
             docs_dir = _user_docs_dir(user_id)
             os.makedirs(docs_dir, exist_ok=True)
-            safe_name = filename if filename.lower().endswith(".txt") else f"{filename}.txt"
+            safe_name = _sanitize_txt_filename(filename)
             filepath = os.path.join(docs_dir, safe_name)
             with open(filepath, "w", encoding="utf-8") as f:
                 f.write(text)
@@ -317,7 +335,7 @@ def api_export():
     try:
         data = request.get_json(silent=True) or {}
         fmt = (data.get("format") or "txt").lower().strip()
-        title = data.get("title") or f"Project 10 Report — {session['username']}"
+        title = data.get("title") or f"DocuPulse IR Report - {session['username']}"
         query = data.get("query") or ""
         results = data.get("results") or []
 

@@ -52,11 +52,17 @@ def _pdf_escape(text):
 
 
 def _wrap_line(text, max_chars=85):
-    """Wrap a long string into lines of at most max_chars words."""
+    """Wrap a long string into lines of at most max_chars, splitting oversized words cleanly."""
     words = str(text).split(" ")
     lines = []
     current = ""
     for w in words:
+        while len(w) > max_chars:
+            if current:
+                lines.append(current)
+                current = ""
+            lines.append(w[:max_chars])
+            w = w[max_chars:]
         if not current:
             current = w
         elif len(current) + 1 + len(w) <= max_chars:
