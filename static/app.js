@@ -453,7 +453,6 @@ $("btnSummarize").addEventListener("click", async () => {
   const btn = $("btnSummarize");
   const text = $("summarizeTextarea").value.trim();
   const filename = $("summarizeFilename").value.trim() || "pasted_text.txt";
-  const saveToDb = $("saveToDbCheckbox").checked;
   const out = $("summarizeOutput");
 
   if (!text) {
@@ -468,7 +467,7 @@ $("btnSummarize").addEventListener("click", async () => {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, filename, save_to_db: saveToDb }),
+      body: JSON.stringify({ text, filename, save_to_db: true }),
     });
     if (res.status === 401) return showAuthScreen();
     const data = await res.json();
