@@ -347,12 +347,13 @@ def api_summarize():
                 text = uploaded.read().decode("utf-8", errors="replace")
             if not text:
                 text = request.form.get("text", "")
-            save_to_db = request.form.get("save_to_db", "false").lower() == "true"
+            raw_save = request.form.get("save_to_db")
+            save_to_db = True if raw_save is None else (raw_save.lower() == "true")
         else:
             data = request.get_json(silent=True) or {}
             text = data.get("text", "")
             filename = (data.get("filename") or "pasted_text.txt").strip()
-            save_to_db = bool(data.get("save_to_db", False))
+            save_to_db = bool(data.get("save_to_db", True))
 
         if not text.strip():
             return jsonify({"ok": False, "error": "Please paste text or upload a .txt file."}), 400
@@ -397,26 +398,69 @@ def api_summarize():
 @login_required
 def api_export():
     try:
+        user_id = session["user_id"]
+        username = session["username"]
         data = request.get_json(silent=True) or {}
         fmt = (data.get("format") or "txt").lower().strip()
-        title = data.get("title") or f"DocuPulse IR Report - {session['username']}"
-        query = data.get("query") or ""
-        results = data.get("results") or []
+        title = data.get("title") or "DocuPulse IR - Complete User Report"
+        query = (data.get("query") or "").strip()
+        client_results = data.get("results") or []
+
+        # Always read authoritative corpus & metadata directly from PostgreSQL
+        # so exports can NEVER be empty due to client-side timing/races.
+        db_docs = db.get_all_documents(user_id)
+        stats = db.get_analytics(user_id)
+
+        score_map = {}
+        for item in client_results:
+            did = item.get("doc_id")
+            if did and item.get("score") is not None:
+                score_map[did] = item["score"]
+
+        results = []
+        existing_ids = set()
+        for doc in db_docs:
+            did = doc["doc_id"]
+            existing_ids.add(did)
+            results.append({
+                "doc_id": did,
+                "filename": doc["filename"],
+                "filepath": doc["filepath"],
+                "keywords": doc["keywords"],
+                "summary": doc["summary"],
+                "score": score_map.get(did),
+            })
+
+        # Include any unsaved single summary passed by the client
+        for item in client_results:
+            did = item.get("doc_id")
+            if did == "custom_doc" and did not in existing_ids:
+                results.insert(0, item)
+
+        metadata = {
+            "account": username,
+            "query": query or f"All Stored Data ({len(results)} docs)",
+            "total_documents": stats["total_documents"],
+            "unique_keywords": stats["unique_keywords"],
+            "total_postings": stats["total_postings"],
+            "avg_keywords_per_doc": stats["avg_keywords_per_doc"],
+            "binary_format": "IRDB01",
+        }
 
         if fmt == "docx":
-            payload = exporters.build_docx(title, query, results)
+            payload = exporters.build_docx(title, metadata["query"], results, metadata=metadata)
             mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             ext = "docx"
         elif fmt == "pdf":
-            payload = exporters.build_pdf(title, query, results)
+            payload = exporters.build_pdf(title, metadata["query"], results, metadata=metadata)
             mime = "application/pdf"
             ext = "pdf"
         elif fmt == "csv":
-            payload = exporters.build_csv(title, query, results)
+            payload = exporters.build_csv(title, metadata["query"], results, metadata=metadata)
             mime = "text/csv; charset=utf-8"
             ext = "csv"
         elif fmt == "txt":
-            payload = exporters.build_txt(title, query, results)
+            payload = exporters.build_txt(title, metadata["query"], results, metadata=metadata)
             mime = "text/plain; charset=utf-8"
             ext = "txt"
         else:
@@ -426,7 +470,7 @@ def api_export():
             payload,
             mimetype=mime,
             headers={
-                "Content-Disposition": f'attachment; filename="ir_report.{ext}"',
+                "Content-Disposition": f'attachment; filename="docupulse_report.{ext}"',
                 "Content-Length": str(len(payload)),
             },
         )

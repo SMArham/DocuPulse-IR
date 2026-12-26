@@ -754,10 +754,19 @@ async function loadIndexAndBinary(resetPage = false) {
 $("btnRefreshIndex").addEventListener("click", () => loadIndexAndBinary(true));
 
 // ============ UNIFIED GLOBAL EXPORT MODAL ============
+function setExportButtonsDisabled(disabled) {
+  document.querySelectorAll(".format-card").forEach((card) => {
+    card.disabled = disabled;
+    card.style.opacity = disabled ? "0.5" : "1";
+    card.style.pointerEvents = disabled ? "none" : "auto";
+  });
+}
+
 $("btnGlobalExport").addEventListener("click", async () => {
   $("exportStatus").classList.add("hidden");
   $("exportModal").classList.remove("hidden");
-  $("exportSummaryInfo").textContent = "Preparing your data...";
+  $("exportSummaryInfo").textContent = "Loading your latest database records...";
+  setExportButtonsDisabled(true);
 
   let allDocs = [];
   try {
@@ -767,6 +776,8 @@ $("btnGlobalExport").addEventListener("click", async () => {
     if (data.ok) allDocs = data.documents || [];
   } catch {
     allDocs = lastDocsList || [];
+  } finally {
+    setExportButtonsDisabled(false);
   }
 
   const scoreMap = {};
@@ -793,7 +804,7 @@ $("btnGlobalExport").addEventListener("click", async () => {
 
   $("exportSummaryInfo").textContent =
     combined.length > 0
-      ? `Ready to export ${combined.length} document(s). Select format & save folder.`
+      ? `Ready to export ${combined.length} document(s) with full metadata. Select format & folder.`
       : "No documents stored yet. Generate or summarize a document first.";
 });
 
