@@ -148,13 +148,11 @@ DOMAIN_TOPICS = {
 }
 
 
-def generate_corpus(output_dir, count=120):
+def generate_corpus_docs(count=120):
     """
-    Generate `count` (default 120) distinct multi-sentence .txt files
-    named doc_001.txt through doc_120.txt in `output_dir`.
-    Returns list of raw document dicts: [{'doc_id', 'filename', 'filepath', 'text'}].
+    Build `count` (default 120) distinct multi-sentence document dicts in memory
+    (no redundant per-user .txt duplication on disk).
     """
-    os.makedirs(output_dir, exist_ok=True)
     generated = []
     idx = 1
 
@@ -164,7 +162,6 @@ def generate_corpus(output_dir, count=120):
                 break
             doc_id = f"doc_{idx:03d}"
             filename = f"{doc_id}.txt"
-            filepath = os.path.join(output_dir, filename)
 
             content = (
                 f"{title} is a core concept in {domain} where {detail}. "
@@ -176,13 +173,10 @@ def generate_corpus(output_dir, count=120):
                 f"diagnose bottlenecks early in {domain} applications."
             )
 
-            with open(filepath, "w", encoding="utf-8") as f:
-                f.write(content)
-
             generated.append({
                 "doc_id": doc_id,
                 "filename": filename,
-                "filepath": filepath,
+                "filepath": f"generated://{filename}",
                 "text": content,
             })
             idx += 1
@@ -190,6 +184,21 @@ def generate_corpus(output_dir, count=120):
         if idx > count:
             break
 
+    return generated
+
+
+def generate_corpus(output_dir, count=120):
+    """
+    Generate `count` (default 120) distinct multi-sentence .txt files on disk
+    named doc_001.txt through doc_120.txt in `output_dir`.
+    """
+    os.makedirs(output_dir, exist_ok=True)
+    generated = generate_corpus_docs(count=count)
+    for doc in generated:
+        filepath = os.path.join(output_dir, doc["filename"])
+        with open(filepath, "w", encoding="utf-8") as f:
+            f.write(doc["text"])
+        doc["filepath"] = filepath
     return generated
 
 

@@ -62,10 +62,6 @@ def _sanitize_txt_filename(name):
     return safe[:120]
 
 
-def _user_docs_dir(user_id):
-    return os.path.join(DATA_ROOT, "users", f"user_{user_id}", "docs")
-
-
 def _user_binary_path(user_id):
     return os.path.join(DATA_ROOT, "users", f"user_{user_id}", "ir_database.bin")
 
@@ -204,11 +200,11 @@ def api_health():
 def api_generate():
     try:
         user_id = session["user_id"]
-        raw_docs = corpus_generator.generate_corpus(_user_docs_dir(user_id), count=120)
+        raw_docs = corpus_generator.generate_corpus_docs(count=120)
         stats = _run_full_pipeline(user_id, raw_docs)
         stats["message"] = (
-            f"Generated 120 .txt documents for '{session['username']}' "
-            f"and saved to your private ir_database.bin & PostgreSQL space."
+            f"Generated 120 documents for '{session['username']}' "
+            f"and saved directly to PostgreSQL & your binary index."
         )
         return jsonify({"ok": True, **stats})
     except Exception as exc:
@@ -368,18 +364,12 @@ def api_summarize():
         if save_to_db:
             doc_id = db.get_next_doc_id(user_id)
             kw_str = ", ".join(result["keywords"])
-
-            docs_dir = _user_docs_dir(user_id)
-            os.makedirs(docs_dir, exist_ok=True)
             safe_name = _sanitize_txt_filename(filename)
-            filepath = os.path.join(docs_dir, safe_name)
-            with open(filepath, "w", encoding="utf-8") as f:
-                f.write(text)
 
             doc_record = {
                 "doc_id": doc_id,
                 "filename": safe_name,
-                "filepath": filepath,
+                "filepath": f"uploaded://{safe_name}",
                 "keywords": kw_str,
                 "summary": result["summary"],
             }
