@@ -1,97 +1,602 @@
 """
-Custom Binary File Persistence (ir_database.bin).
-Uses a 6-byte magic header ('IRDB01') and 4-byte length-prefixed UTF-8 encoding.
-Does NOT use pickle or any external serialization library.
+Pure Local Custom Binary File Database Engine — DocuPulse IR.
+ZERO PostgreSQL, ZERO SQL, ZERO pickle, ZERO external database libraries.
+
+Stores all application data in 3 structured binary files inside data/:
+  1. users.bin          (Magic: 'IRUS01') — salted PBKDF2-SHA256 accounts
+  2. documents.bin      (Magic: 'IRDB01') — document metadata, keywords & summaries
+  3. inverted_index.bin (Magic: 'IRIX01') — sorted postings searched via Binary Search O(log K)
+
+All writes are atomic (temp file + os.replace) and guarded by a threading.Lock.
 """
 
+import hashlib
+import hmac
 import os
 import struct
+import threading
+from datetime import datetime
 
-MAGIC_HEADER = b"IRDB01"
+from ir_engine import merge_sort
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.path.join(BASE_DIR, "data")
 
-def _write_lp_string(file_obj, value):
-    """Write a 4-byte big-endian length prefix followed by UTF-8 bytes."""
-    encoded = value.encode("utf-8")
-    file_obj.write(struct.pack(">I", len(encoded)))
-    file_obj.write(encoded)
+USERS_BIN = os.path.join(DATA_DIR, "users.bin")
+DOCS_BIN = os.path.join(DATA_DIR, "documents.bin")
+INDEX_BIN = os.path.join(DATA_DIR, "inverted_index.bin")
 
+MAGIC_USERS = b"IRUS01"
+MAGIC_DOCS = b"IRDB01"
+MAGIC_INDEX = b"IRIX01"
 
-def _read_lp_string(file_obj):
-    """Read a 4-byte big-endian length-prefixed UTF-8 string."""
-    raw_len = file_obj.read(4)
-    if len(raw_len) < 4:
-        raise ValueError("Unexpected EOF while reading string length from binary DB.")
-    (length,) = struct.unpack(">I", raw_len)
-    raw_bytes = file_obj.read(length)
-    if len(raw_bytes) < length:
-        raise ValueError("Unexpected EOF while reading string payload from binary DB.")
-    return raw_bytes.decode("utf-8")
+_lock = threading.Lock()
 
 
-def write_binary_db(filepath, records):
-    """
-    Serialize document records (doc_id, filename, keywords, summary)
-    into a custom binary file with IRDB01 header.
-    """
-    parent = os.path.dirname(filepath)
-    if parent and not os.path.exists(parent):
-        os.makedirs(parent, exist_ok=True)
-
-    with open(filepath, "wb") as f:
-        f.write(MAGIC_HEADER)
-        f.write(struct.pack(">I", len(records)))
-        for rec in records:
-            _write_lp_string(f, str(rec.get("doc_id", "")))
-            _write_lp_string(f, str(rec.get("filename", "")))
-            _write_lp_string(f, str(rec.get("keywords", "")))
-            _write_lp_string(f, str(rec.get("summary", "")))
-
-    return os.path.getsize(filepath)
+def _ensure_data_dir():
+    os.makedirs(DATA_DIR, exist_ok=True)
 
 
-def read_binary_db(filepath):
-    """
-    Deserialize and verify records from ir_database.bin.
-    Returns a dict with header, record_count, file_size, and records list.
-    """
+def _atomic_write(filepath, data_bytes):
+    """Write bytes atomically via temp file + os.replace to prevent corruption."""
+    _ensure_data_dir()
+    tmp_path = f"{filepath}.tmp"
+    with open(tmp_path, "wb") as f:
+        f.write(data_bytes)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, filepath)
+    return len(data_bytes)
+
+
+def _pack_lp_string(value):
+    """4-byte big-endian length prefix + UTF-8 payload."""
+    encoded = str(value).encode("utf-8")
+    return struct.pack(">I", len(encoded)) + encoded
+
+
+def _unpack_lp_string(buf, offset):
+    """Read a 4-byte big-endian length-prefixed UTF-8 string from bytes buffer."""
+    if offset + 4 > len(buf):
+        raise ValueError("Unexpected EOF while reading string length from binary file.")
+    (length,) = struct.unpack_from(">I", buf, offset)
+    offset += 4
+    end = offset + length
+    if end > len(buf):
+        raise ValueError("Unexpected EOF while reading string payload from binary file.")
+    return buf[offset:end].decode("utf-8"), end
+
+
+def _read_header(filepath, expected_magic):
+    """Read and validate 6-byte magic header + 4-byte unsigned record count."""
     if not os.path.exists(filepath):
-        return {
-            "exists": False,
-            "header": None,
-            "record_count": 0,
-            "file_size": 0,
-            "records": [],
-        }
-
-    file_size = os.path.getsize(filepath)
+        return None, 0
     with open(filepath, "rb") as f:
-        header = f.read(6)
-        if header != MAGIC_HEADER:
-            raise ValueError(f"Invalid binary header: {header!r}, expected {MAGIC_HEADER!r}")
+        buf = f.read()
+    if len(buf) < 10:
+        raise ValueError(f"Binary file {os.path.basename(filepath)} is corrupted (too short).")
+    header = buf[:6]
+    if header != expected_magic:
+        raise ValueError(
+            f"Invalid magic header in {os.path.basename(filepath)}: "
+            f"{header!r}, expected {expected_magic!r}"
+        )
+    (count,) = struct.unpack_from(">I", buf, 6)
+    return buf, count
 
-        raw_count = f.read(4)
-        if len(raw_count) < 4:
-            raise ValueError("Missing record count in binary DB.")
-        (count,) = struct.unpack(">I", raw_count)
 
-        records = []
-        for _ in range(count):
-            doc_id = _read_lp_string(f)
-            filename = _read_lp_string(f)
-            keywords = _read_lp_string(f)
-            summary = _read_lp_string(f)
-            records.append({
+def _hex_header(magic_bytes):
+    return " ".join(f"{b:02X}" for b in magic_bytes)
+
+
+# ============ PASSWORD HASHING (PBKDF2-HMAC-SHA256) ============
+def hash_password(password):
+    salt = os.urandom(16).hex()
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("ascii"), 100000).hex()
+    return f"{salt}:{dk}"
+
+
+def verify_password(password, stored_hash):
+    if not stored_hash or ":" not in stored_hash:
+        return False
+    salt, expected_dk = stored_hash.split(":", 1)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("ascii"), 100000).hex()
+    return hmac.compare_digest(dk, expected_dk)
+
+
+# ============ USERS.BIN (IRUS01) ============
+def _read_users_unlocked():
+    buf, count = _read_header(USERS_BIN, MAGIC_USERS)
+    if buf is None:
+        return []
+    offset = 10
+    users = []
+    for _ in range(count):
+        if offset + 4 > len(buf):
+            raise ValueError("Unexpected EOF reading user_id.")
+        (user_id,) = struct.unpack_from(">I", buf, offset)
+        offset += 4
+        username, offset = _unpack_lp_string(buf, offset)
+        pw_hash, offset = _unpack_lp_string(buf, offset)
+        created_at, offset = _unpack_lp_string(buf, offset)
+        users.append({
+            "user_id": user_id,
+            "username": username,
+            "password_hash": pw_hash,
+            "created_at": created_at,
+        })
+    return users
+
+
+def _write_users_unlocked(users):
+    out = bytearray()
+    out.extend(MAGIC_USERS)
+    out.extend(struct.pack(">I", len(users)))
+    for u in users:
+        out.extend(struct.pack(">I", int(u["user_id"])))
+        out.extend(_pack_lp_string(u["username"]))
+        out.extend(_pack_lp_string(u["password_hash"]))
+        out.extend(_pack_lp_string(u["created_at"]))
+    return _atomic_write(USERS_BIN, bytes(out))
+
+
+def create_user(username, password):
+    clean_user = username.strip().lower()
+    if len(clean_user) < 3:
+        raise ValueError("Username or email must be at least 3 characters.")
+    if len(clean_user) > 120:
+        raise ValueError("Username or email must be 120 characters or fewer.")
+    if len(password) < 4:
+        raise ValueError("Password must be at least 4 characters.")
+
+    with _lock:
+        users = _read_users_unlocked()
+        for u in users:
+            if u["username"] == clean_user:
+                raise ValueError("Account already exists. Please log in or choose another email/username.")
+        next_id = max((u["user_id"] for u in users), default=0) + 1
+        record = {
+            "user_id": next_id,
+            "username": clean_user,
+            "password_hash": hash_password(password),
+            "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        users.append(record)
+        _write_users_unlocked(users)
+        return {"user_id": next_id, "username": clean_user}
+
+
+def authenticate_user(username, password):
+    clean_user = username.strip().lower()
+    with _lock:
+        users = _read_users_unlocked()
+        for u in users:
+            if u["username"] == clean_user:
+                if verify_password(password, u["password_hash"]):
+                    return {"user_id": u["user_id"], "username": u["username"]}
+                return None
+    return None
+
+
+# ============ DOCUMENTS.BIN (IRDB01) ============
+def _read_docs_unlocked(with_offsets=False):
+    buf, count = _read_header(DOCS_BIN, MAGIC_DOCS)
+    if buf is None:
+        return []
+    offset = 10
+    docs = []
+    for _ in range(count):
+        rec_start = offset
+        if offset + 4 > len(buf):
+            raise ValueError("Unexpected EOF reading document user_id.")
+        (user_id,) = struct.unpack_from(">I", buf, offset)
+        offset += 4
+        doc_id, offset = _unpack_lp_string(buf, offset)
+        filename, offset = _unpack_lp_string(buf, offset)
+        filepath, offset = _unpack_lp_string(buf, offset)
+        keywords, offset = _unpack_lp_string(buf, offset)
+        summary, offset = _unpack_lp_string(buf, offset)
+        rec = {
+            "user_id": user_id,
+            "doc_id": doc_id,
+            "filename": filename,
+            "filepath": filepath,
+            "keywords": keywords,
+            "summary": summary,
+        }
+        if with_offsets:
+            rec["byte_offset"] = rec_start
+            rec["record_bytes"] = offset - rec_start
+        docs.append(rec)
+    return docs
+
+
+def _write_docs_unlocked(docs):
+    out = bytearray()
+    out.extend(MAGIC_DOCS)
+    out.extend(struct.pack(">I", len(docs)))
+    for d in docs:
+        out.extend(struct.pack(">I", int(d["user_id"])))
+        out.extend(_pack_lp_string(d["doc_id"]))
+        out.extend(_pack_lp_string(d["filename"]))
+        out.extend(_pack_lp_string(d["filepath"]))
+        out.extend(_pack_lp_string(d["keywords"]))
+        out.extend(_pack_lp_string(d["summary"]))
+    return _atomic_write(DOCS_BIN, bytes(out))
+
+
+# ============ INVERTED_INDEX.BIN (IRIX01 — SORTED FOR BINARY SEARCH) ============
+def _read_index_unlocked():
+    """
+    Each sorted entry:
+      { "user_id": int, "keyword": str, "postings": [{"doc_id": str, "tfidf_score": float}, ...] }
+    """
+    buf, count = _read_header(INDEX_BIN, MAGIC_INDEX)
+    if buf is None:
+        return []
+    offset = 10
+    entries = []
+    for _ in range(count):
+        if offset + 4 > len(buf):
+            raise ValueError("Unexpected EOF reading index user_id.")
+        (user_id,) = struct.unpack_from(">I", buf, offset)
+        offset += 4
+        keyword, offset = _unpack_lp_string(buf, offset)
+        if offset + 4 > len(buf):
+            raise ValueError("Unexpected EOF reading postings count.")
+        (post_count,) = struct.unpack_from(">I", buf, offset)
+        offset += 4
+        postings = []
+        for _ in range(post_count):
+            doc_id, offset = _unpack_lp_string(buf, offset)
+            if offset + 8 > len(buf):
+                raise ValueError("Unexpected EOF reading tfidf_score.")
+            (score,) = struct.unpack_from(">d", buf, offset)
+            offset += 8
+            postings.append({
                 "doc_id": doc_id,
-                "filename": filename,
-                "keywords": keywords,
-                "summary": summary,
+                "tfidf_score": round(float(score), 6),
+            })
+        entries.append({
+            "user_id": user_id,
+            "keyword": keyword,
+            "postings": postings,
+        })
+    return entries
+
+
+def _write_index_unlocked(entries):
+    """Sort entries by (user_id, keyword) via custom Merge Sort and write atomically."""
+    sortable = [((e["user_id"], e["keyword"]), (e["user_id"], e["keyword"]), e) for e in entries]
+    sorted_entries = [row[2] for row in merge_sort(sortable, key_index=1, descending=False)]
+
+    out = bytearray()
+    out.extend(MAGIC_INDEX)
+    out.extend(struct.pack(">I", len(sorted_entries)))
+    for e in sorted_entries:
+        out.extend(struct.pack(">I", int(e["user_id"])))
+        out.extend(_pack_lp_string(e["keyword"]))
+        # Sort postings descending by tfidf_score
+        p_sortable = [(p["doc_id"], float(p["tfidf_score"]), p) for p in e["postings"]]
+        sorted_posts = [row[2] for row in merge_sort(p_sortable, key_index=1, descending=True)]
+        out.extend(struct.pack(">I", len(sorted_posts)))
+        for p in sorted_posts:
+            out.extend(_pack_lp_string(p["doc_id"]))
+            out.extend(struct.pack(">d", float(p["tfidf_score"])))
+    return _atomic_write(INDEX_BIN, bytes(out))
+
+
+def _binary_search_entry(sorted_entries, user_id, keyword):
+    """Custom iterative Binary Search O(log K) on sorted inverted_index.bin entries."""
+    target = (int(user_id), keyword)
+    low = 0
+    high = len(sorted_entries) - 1
+    while low <= high:
+        mid = (low + high) // 2
+        mid_key = (sorted_entries[mid]["user_id"], sorted_entries[mid]["keyword"])
+        if mid_key == target:
+            return sorted_entries[mid]
+        if mid_key < target:
+            low = mid + 1
+        else:
+            high = mid - 1
+    return None
+
+
+def _rebuild_index_entries_for_user(all_entries, user_id, user_postings):
+    """Replace postings for user_id inside index entries and keep global structure clean."""
+    remaining = [e for e in all_entries if e["user_id"] != user_id]
+    grouped = {}
+    for p in user_postings:
+        kw = p["keyword"]
+        if kw not in grouped:
+            grouped[kw] = []
+        grouped[kw].append({
+            "doc_id": p["doc_id"],
+            "tfidf_score": float(p["tfidf_score"]),
+        })
+    for kw, posts in grouped.items():
+        remaining.append({
+            "user_id": int(user_id),
+            "keyword": kw,
+            "postings": posts,
+        })
+    return remaining
+
+
+# ============ PUBLIC CORPUS / DOCUMENT / SEARCH OPERATIONS ============
+def get_next_doc_id(user_id):
+    with _lock:
+        docs = _read_docs_unlocked()
+    max_num = 0
+    for d in docs:
+        if d["user_id"] == user_id:
+            did = d["doc_id"]
+            if did.startswith("doc_") and did[4:].isdigit():
+                val = int(did[4:])
+                if val > max_num:
+                    max_num = val
+    return f"doc_{max_num + 1:03d}"
+
+
+def replace_corpus(user_id, docs, postings):
+    with _lock:
+        all_docs = [d for d in _read_docs_unlocked() if d["user_id"] != user_id]
+        for d in docs:
+            all_docs.append({
+                "user_id": int(user_id),
+                "doc_id": d["doc_id"],
+                "filename": d["filename"],
+                "filepath": d["filepath"],
+                "keywords": d["keywords"],
+                "summary": d["summary"],
+            })
+        doc_bytes = _write_docs_unlocked(all_docs)
+
+        all_entries = _read_index_unlocked()
+        updated_entries = _rebuild_index_entries_for_user(all_entries, user_id, postings)
+        idx_bytes = _write_index_unlocked(updated_entries)
+        return doc_bytes, idx_bytes
+
+
+def add_single_document(user_id, doc, postings):
+    with _lock:
+        all_docs = [
+            d for d in _read_docs_unlocked()
+            if not (d["user_id"] == user_id and d["doc_id"] == doc["doc_id"])
+        ]
+        all_docs.append({
+            "user_id": int(user_id),
+            "doc_id": doc["doc_id"],
+            "filename": doc["filename"],
+            "filepath": doc["filepath"],
+            "keywords": doc["keywords"],
+            "summary": doc["summary"],
+        })
+        doc_bytes = _write_docs_unlocked(all_docs)
+
+        # Merge new postings into existing user index entries
+        all_entries = _read_index_unlocked()
+        kept_entries = []
+        existing_map = {}
+        for e in all_entries:
+            if e["user_id"] != user_id:
+                kept_entries.append(e)
+            else:
+                filtered_posts = [p for p in e["postings"] if p["doc_id"] != doc["doc_id"]]
+                if filtered_posts:
+                    existing_map[e["keyword"]] = filtered_posts
+
+        for p in postings:
+            kw = p["keyword"]
+            if kw not in existing_map:
+                existing_map[kw] = []
+            existing_map[kw].append({
+                "doc_id": doc["doc_id"],
+                "tfidf_score": float(p["tfidf_score"]),
             })
 
+        for kw, posts in existing_map.items():
+            kept_entries.append({
+                "user_id": int(user_id),
+                "keyword": kw,
+                "postings": posts,
+            })
+
+        idx_bytes = _write_index_unlocked(kept_entries)
+        return doc_bytes, idx_bytes
+
+
+def delete_document(user_id, doc_id):
+    with _lock:
+        all_docs = _read_docs_unlocked()
+        new_docs = [d for d in all_docs if not (d["user_id"] == user_id and d["doc_id"] == doc_id)]
+        if len(new_docs) == len(all_docs):
+            return False
+        _write_docs_unlocked(new_docs)
+
+        all_entries = _read_index_unlocked()
+        new_entries = []
+        for e in all_entries:
+            if e["user_id"] != user_id:
+                new_entries.append(e)
+            else:
+                kept_posts = [p for p in e["postings"] if p["doc_id"] != doc_id]
+                if kept_posts:
+                    new_entries.append({
+                        "user_id": user_id,
+                        "keyword": e["keyword"],
+                        "postings": kept_posts,
+                    })
+        _write_index_unlocked(new_entries)
+        return True
+
+
+def search_keywords(user_id, query_tokens):
+    """
+    Search user's sorted inverted_index.bin via custom Binary Search O(log K).
+    Deduplicates query tokens, sums TF-IDF scores, and ranks via recursive Merge Sort.
+    """
+    if not query_tokens:
+        return []
+
+    unique_tokens = []
+    seen = set()
+    for tok in query_tokens:
+        if tok not in seen:
+            seen.add(tok)
+            unique_tokens.append(tok)
+
+    with _lock:
+        entries = _read_index_unlocked()
+        all_docs = _read_docs_unlocked()
+
+    doc_lookup = {d["doc_id"]: d for d in all_docs if d["user_id"] == user_id}
+    doc_scores = {}
+
+    for kw in unique_tokens:
+        entry = _binary_search_entry(entries, user_id, kw)
+        if not entry:
+            continue
+        for post in entry["postings"]:
+            did = post["doc_id"]
+            doc = doc_lookup.get(did)
+            if not doc:
+                continue
+            if did not in doc_scores:
+                doc_scores[did] = {
+                    "doc_id": did,
+                    "filename": doc["filename"],
+                    "filepath": doc["filepath"],
+                    "keywords": doc["keywords"],
+                    "summary": doc["summary"],
+                    "score": 0.0,
+                    "matched_terms": [],
+                }
+            doc_scores[did]["score"] += float(post["tfidf_score"])
+            if kw not in doc_scores[did]["matched_terms"]:
+                doc_scores[did]["matched_terms"].append(kw)
+
+    sortable = []
+    for did, info in doc_scores.items():
+        info["score"] = round(info["score"], 6)
+        sortable.append((did, info["score"], info))
+
+    return [row[2] for row in merge_sort(sortable, key_index=1, descending=True)]
+
+
+def get_all_documents(user_id):
+    with _lock:
+        docs = _read_docs_unlocked()
+    return [
+        {
+            "doc_id": d["doc_id"],
+            "filename": d["filename"],
+            "filepath": d["filepath"],
+            "keywords": d["keywords"],
+            "summary": d["summary"],
+        }
+        for d in docs
+        if d["user_id"] == user_id
+    ]
+
+
+def get_inverted_index(user_id):
+    with _lock:
+        entries = _read_index_unlocked()
+    return [
+        {
+            "keyword": e["keyword"],
+            "doc_count": len(e["postings"]),
+            "postings": e["postings"],
+        }
+        for e in entries
+        if e["user_id"] == user_id
+    ]
+
+
+def get_corpus_stats(user_id):
+    with _lock:
+        docs = _read_docs_unlocked()
+        entries = _read_index_unlocked()
+    total_docs = sum(1 for d in docs if d["user_id"] == user_id)
+    doc_freq = {e["keyword"]: len(e["postings"]) for e in entries if e["user_id"] == user_id}
+    return doc_freq, total_docs
+
+
+def get_analytics(user_id):
+    with _lock:
+        docs = _read_docs_unlocked()
+        entries = _read_index_unlocked()
+
+    total_docs = sum(1 for d in docs if d["user_id"] == user_id)
+    user_entries = [e for e in entries if e["user_id"] == user_id]
+    unique_keywords = len(user_entries)
+    total_postings = sum(len(e["postings"]) for e in user_entries)
+
+    freq_items = []
+    max_items = []
+    for e in user_entries:
+        cnt = len(e["postings"])
+        avg_s = sum(p["tfidf_score"] for p in e["postings"]) / cnt if cnt else 0.0
+        max_s = max((p["tfidf_score"] for p in e["postings"]), default=0.0)
+        freq_items.append((e["keyword"], cnt, {"keyword": e["keyword"], "doc_count": cnt, "avg_score": round(avg_s, 4)}))
+        max_items.append((e["keyword"], max_s, {"keyword": e["keyword"], "max_score": round(max_s, 4)}))
+
+    top_keywords = [row[2] for row in merge_sort(freq_items, key_index=1, descending=True)[:10]]
+    top_tfidf_terms = [row[2] for row in merge_sort(max_items, key_index=1, descending=True)[:8]]
+
     return {
-        "exists": True,
-        "header": header.decode("ascii"),
-        "record_count": count,
-        "file_size": file_size,
-        "records": records,
+        "total_documents": total_docs,
+        "total_postings": total_postings,
+        "unique_keywords": unique_keywords,
+        "avg_keywords_per_doc": round(total_postings / total_docs, 2) if total_docs else 0.0,
+        "top_keywords": top_keywords,
+        "top_tfidf_terms": top_tfidf_terms,
+    }
+
+
+def get_binary_inspector(user_id):
+    """Return full metadata & decoded record table for all 3 binary files."""
+    with _lock:
+        users = _read_users_unlocked()
+        all_docs_with_offsets = _read_docs_unlocked(with_offsets=True)
+        all_entries = _read_index_unlocked()
+
+    def file_meta(path, magic, record_count, desc):
+        exists = os.path.exists(path)
+        return {
+            "name": os.path.basename(path),
+            "header": magic.decode("ascii"),
+            "header_hex": _hex_header(magic),
+            "record_count": record_count,
+            "file_size": os.path.getsize(path) if exists else 0,
+            "exists": exists,
+            "description": desc,
+        }
+
+    user_docs = [
+        {
+            "doc_id": d["doc_id"],
+            "filename": d["filename"],
+            "byte_offset": d["byte_offset"],
+            "record_bytes": d["record_bytes"],
+            "keywords": d["keywords"],
+            "summary": d["summary"],
+        }
+        for d in all_docs_with_offsets
+        if d["user_id"] == user_id
+    ]
+
+    return {
+        "exists": os.path.exists(DOCS_BIN),
+        "header": MAGIC_DOCS.decode("ascii"),
+        "record_count": len(user_docs),
+        "file_size": os.path.getsize(DOCS_BIN) if os.path.exists(DOCS_BIN) else 0,
+        "files": [
+            file_meta(USERS_BIN, MAGIC_USERS, len(users), "Accounts & PBKDF2-SHA256 hashes"),
+            file_meta(DOCS_BIN, MAGIC_DOCS, len(all_docs_with_offsets), "Document IDs, keywords & summaries"),
+            file_meta(INDEX_BIN, MAGIC_INDEX, len(all_entries), "Sorted postings (Binary Search O(log K))"),
+        ],
+        "records": user_docs,
     }

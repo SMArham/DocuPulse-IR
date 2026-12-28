@@ -1,39 +1,41 @@
 """
-Flask Web Server & API Router — Project 10: Document Searching Using Keywords and Summaries.
-Supports multi-user Login / Sign Up with strict per-user data & binary file isolation.
+Flask Web Server & API Router — DocuPulse IR (Pure Local Binary Database Edition).
+Zero PostgreSQL, zero SQL, zero external database dependencies.
+All data is persisted locally inside data/ using custom binary files:
+  - users.bin          (IRUS01)
+  - documents.bin      (IRDB01)
+  - inverted_index.bin (IRIX01 — sorted for Binary Search O(log K))
 """
 
 import os
-import hashlib
 from datetime import timedelta
 from functools import wraps
 from flask import Flask, render_template, request, jsonify, Response, session, send_from_directory
 
-import db
+import binary_storage as store
 import ir_engine
-import binary_storage
 import corpus_generator
 import exporters
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-IS_VERCEL = bool(os.environ.get("VERCEL"))
-DATA_ROOT = os.path.join("/tmp", "docupulse_data") if IS_VERCEL else os.path.join(BASE_DIR, "data")
 
 
 def _resolve_secret_key():
-    """
-    Use FLASK_SECRET_KEY if set.
-    Otherwise derive a deterministic signing key from the configured DB URL so
-    Vercel serverless cold starts / multiple lambda instances never log users out.
-    """
+    """Persist a stable secret key in data/.secret_key so sessions survive restarts."""
     explicit = (os.environ.get("FLASK_SECRET_KEY") or "").strip()
     if explicit:
         return explicit
-    cfg = db.load_db_config()
-    seed = cfg["database_url"] or f"{cfg['host']}:{cfg['port']}:{cfg['dbname']}:{cfg['user']}"
-    if seed:
-        return hashlib.sha256(f"docupulse-ir-session-v1::{seed}".encode("utf-8")).hexdigest()
-    return os.urandom(32).hex()
+    os.makedirs(store.DATA_DIR, exist_ok=True)
+    key_path = os.path.join(store.DATA_DIR, ".secret_key")
+    if os.path.exists(key_path):
+        with open(key_path, "r", encoding="ascii") as f:
+            existing = f.read().strip()
+            if len(existing) >= 32:
+                return existing
+    generated = os.urandom(32).hex()
+    with open(key_path, "w", encoding="ascii") as f:
+        f.write(generated)
+    return generated
 
 
 app = Flask(__name__)
@@ -43,8 +45,6 @@ app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=30)
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_NAME"] = "docupulse_session"
-if IS_VERCEL:
-    app.config["SESSION_COOKIE_SECURE"] = True
 
 
 def _sanitize_txt_filename(name):
@@ -62,12 +62,7 @@ def _sanitize_txt_filename(name):
     return safe[:120]
 
 
-def _user_binary_path(user_id):
-    return os.path.join(DATA_ROOT, "users", f"user_{user_id}", "ir_database.bin")
-
-
 def login_required(fn):
-    """Ensure API endpoint is called by an authenticated user."""
     @wraps(fn)
     def wrapper(*args, **kwargs):
         if "user_id" not in session:
@@ -77,16 +72,15 @@ def login_required(fn):
 
 
 def _run_full_pipeline(user_id, raw_docs):
-    """Run TF-IDF + Summary pipeline, write user's ir_database.bin, and persist to PostgreSQL."""
+    """Compute summaries + TF-IDF + Merge Sort and save to documents.bin & inverted_index.bin."""
     processed_docs, postings = ir_engine.compute_corpus_tfidf(raw_docs)
-    bin_path = _user_binary_path(user_id)
-    bin_size = binary_storage.write_binary_db(bin_path, processed_docs)
-    db.replace_corpus(user_id, processed_docs, postings)
+    doc_bytes, idx_bytes = store.replace_corpus(user_id, processed_docs, postings)
     return {
         "documents_indexed": len(processed_docs),
         "postings_created": len(postings),
-        "binary_file": f"user_{user_id}/ir_database.bin",
-        "binary_bytes": bin_size,
+        "binary_file": "data/documents.bin",
+        "binary_bytes": doc_bytes,
+        "index_bytes": idx_bytes,
     }
 
 
@@ -140,7 +134,7 @@ def api_register():
         data = request.get_json(silent=True) or {}
         username = (data.get("username") or "").strip()
         password = data.get("password") or ""
-        user = db.create_user(username, password)
+        user = store.create_user(username, password)
         session.permanent = True
         session["user_id"] = user["user_id"]
         session["username"] = user["username"]
@@ -157,7 +151,7 @@ def api_login():
         data = request.get_json(silent=True) or {}
         username = (data.get("username") or "").strip()
         password = data.get("password") or ""
-        user = db.authenticate_user(username, password)
+        user = store.authenticate_user(username, password)
         if not user:
             return jsonify({"ok": False, "error": "Invalid username or password."}), 401
         session.permanent = True
@@ -183,7 +177,7 @@ def api_generate():
         stats = _run_full_pipeline(user_id, raw_docs)
         stats["message"] = (
             f"Generated 120 documents for '{session['username']}' "
-            f"and saved directly to PostgreSQL & your binary index."
+            f"and saved to local binary files (documents.bin & inverted_index.bin)."
         )
         return jsonify({"ok": True, **stats})
     except Exception as exc:
@@ -208,10 +202,7 @@ def api_index_folder():
         stats["message"] = f"Indexed {stats['documents_indexed']} .txt files from {folder_path}."
         return jsonify({"ok": True, **stats})
     except FileNotFoundError as exc:
-        msg = str(exc)
-        if IS_VERCEL:
-            msg += " (On cloud hosting, use 'Generate 120 Docs' or upload .txt files in the Summarize tab.)"
-        return jsonify({"ok": False, "error": msg}), 400
+        return jsonify({"ok": False, "error": str(exc)}), 400
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500
 
@@ -229,7 +220,7 @@ def api_search():
         if not query_tokens:
             return jsonify({"ok": True, "query": raw_query, "tokens": [], "results": []})
 
-        results = db.search_keywords(user_id, query_tokens)
+        results = store.search_keywords(user_id, query_tokens)
         return jsonify({
             "ok": True,
             "query": raw_query,
@@ -245,7 +236,7 @@ def api_search():
 def api_documents():
     try:
         user_id = session["user_id"]
-        docs = db.get_all_documents(user_id)
+        docs = store.get_all_documents(user_id)
         return jsonify({"ok": True, "count": len(docs), "documents": docs})
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500
@@ -256,12 +247,11 @@ def api_documents():
 def api_delete_document(doc_id):
     try:
         user_id = session["user_id"]
-        deleted = db.delete_document(user_id, doc_id)
+        deleted = store.delete_document(user_id, doc_id)
         if not deleted:
             return jsonify({"ok": False, "error": "Document not found."}), 404
-        all_docs = db.get_all_documents(user_id)
-        binary_storage.write_binary_db(_user_binary_path(user_id), all_docs)
-        return jsonify({"ok": True, "deleted_doc_id": doc_id, "remaining": len(all_docs)})
+        remaining = len(store.get_all_documents(user_id))
+        return jsonify({"ok": True, "deleted_doc_id": doc_id, "remaining": remaining})
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500
 
@@ -271,8 +261,7 @@ def api_delete_document(doc_id):
 def api_analytics():
     try:
         user_id = session["user_id"]
-        stats = db.get_analytics(user_id)
-        return jsonify({"ok": True, **stats})
+        return jsonify({"ok": True, **store.get_analytics(user_id)})
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500
 
@@ -282,7 +271,7 @@ def api_analytics():
 def api_index():
     try:
         user_id = session["user_id"]
-        entries = db.get_inverted_index(user_id)
+        entries = store.get_inverted_index(user_id)
         return jsonify({"ok": True, "keyword_count": len(entries), "index": entries})
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500
@@ -293,13 +282,7 @@ def api_index():
 def api_binary():
     try:
         user_id = session["user_id"]
-        bin_path = _user_binary_path(user_id)
-        if not os.path.exists(bin_path):
-            docs = db.get_all_documents(user_id)
-            if docs:
-                binary_storage.write_binary_db(bin_path, docs)
-        info = binary_storage.read_binary_db(bin_path)
-        return jsonify({"ok": True, **info})
+        return jsonify({"ok": True, **store.get_binary_inspector(user_id)})
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500
 
@@ -307,15 +290,12 @@ def api_binary():
 @app.route("/api/summarize", methods=["POST"])
 @login_required
 def api_summarize():
-    """
-    Summarize pasted multi-paragraph text or an uploaded .txt file.
-    Optionally saves to the logged-in user's PostgreSQL & binary space.
-    """
+    """Summarize pasted text or an uploaded .txt file and save to local binary DB."""
     try:
         user_id = session["user_id"]
         text = ""
         filename = "pasted_text.txt"
-        save_to_db = False
+        save_to_db = True
 
         if request.content_type and "multipart/form-data" in request.content_type:
             uploaded = request.files.get("file")
@@ -337,12 +317,12 @@ def api_summarize():
         if not text.strip():
             return jsonify({"ok": False, "error": "Please paste text or upload a .txt file."}), 400
 
-        doc_freq, total_docs = db.get_corpus_stats(user_id)
+        doc_freq, total_docs = store.get_corpus_stats(user_id)
         result = ir_engine.summarize_single_text(text, doc_freq, total_docs)
 
         saved_doc = None
         if save_to_db:
-            doc_id = db.get_next_doc_id(user_id)
+            doc_id = store.get_next_doc_id(user_id)
             kw_str = ", ".join(result["keywords"])
             safe_name = _sanitize_txt_filename(filename)
 
@@ -357,10 +337,7 @@ def api_summarize():
                 {"keyword": item["keyword"], "doc_id": doc_id, "tfidf_score": item["score"]}
                 for item in result["scored_keywords"]
             ]
-            db.add_single_document(user_id, doc_record, postings)
-
-            all_docs = db.get_all_documents(user_id)
-            binary_storage.write_binary_db(_user_binary_path(user_id), all_docs)
+            store.add_single_document(user_id, doc_record, postings)
             saved_doc = doc_record
 
         return jsonify({
@@ -376,6 +353,7 @@ def api_summarize():
 @app.route("/api/export", methods=["POST"])
 @login_required
 def api_export():
+    """Export authoritative local binary DB records & metadata in DOCX, PDF, TXT, or CSV."""
     try:
         user_id = session["user_id"]
         username = session["username"]
@@ -385,10 +363,8 @@ def api_export():
         query = (data.get("query") or "").strip()
         client_results = data.get("results") or []
 
-        # Always read authoritative corpus & metadata directly from PostgreSQL
-        # so exports can NEVER be empty due to client-side timing/races.
-        db_docs = db.get_all_documents(user_id)
-        stats = db.get_analytics(user_id)
+        db_docs = store.get_all_documents(user_id)
+        stats = store.get_analytics(user_id)
 
         score_map = {}
         for item in client_results:
@@ -410,7 +386,6 @@ def api_export():
                 "score": score_map.get(did),
             })
 
-        # Include any unsaved single summary passed by the client
         for item in client_results:
             did = item.get("doc_id")
             if did == "custom_doc" and did not in existing_ids:
@@ -423,7 +398,7 @@ def api_export():
             "unique_keywords": stats["unique_keywords"],
             "total_postings": stats["total_postings"],
             "avg_keywords_per_doc": stats["avg_keywords_per_doc"],
-            "binary_format": "IRDB01",
+            "binary_format": "IRUS01 / IRDB01 / IRIX01",
         }
 
         if fmt == "docx":

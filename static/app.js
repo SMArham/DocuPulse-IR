@@ -13,6 +13,9 @@ let docsCurrentPage = 1;
 const INDEX_PER_PAGE = 10;
 let indexCurrentPage = 1;
 let lastIndexEntries = [];
+const BINARY_PER_PAGE = 10;
+let binaryCurrentPage = 1;
+let lastBinaryRecords = [];
 
 const TOUR_SLIDES = [
   {
@@ -27,7 +30,7 @@ const TOUR_SLIDES = [
   },
   {
     title: "Search & Visual Analytics",
-    body: "Search via PostgreSQL B-Tree index with relevance bars and inspect keyword bar charts in Analytics.",
+    body: "Search via Binary Search on sorted inverted_index.bin with relevance bars and keyword bar charts.",
     icon: `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>`,
   },
   {
@@ -78,6 +81,8 @@ function clearUserState() {
   docsCurrentPage = 1;
   indexCurrentPage = 1;
   lastIndexEntries = [];
+  binaryCurrentPage = 1;
+  lastBinaryRecords = [];
   $("searchResults").innerHTML = "";
   $("searchMeta").textContent = "";
   $("searchInput").value = "";
@@ -98,7 +103,9 @@ function clearUserState() {
   $("kpiAvgKw").textContent = "0";
   $("indexTableBody").innerHTML = "";
   $("indexPagination").classList.add("hidden");
-  $("binaryMetaBox").textContent = "";
+  $("binaryFilesBody").innerHTML = "";
+  $("binaryRecordsBody").innerHTML = "";
+  $("binaryRecordsPagination").classList.add("hidden");
   $("setupFeedback").classList.add("hidden");
   $("customFolderInput").value = "";
   $("tourModal").classList.add("hidden");
@@ -322,7 +329,7 @@ $("btnGenerate120").addEventListener("click", async () => {
   const btn = $("btnGenerate120");
   const fb = $("setupFeedback");
   btn.disabled = true;
-  showFeedback(fb, "Generating 120 .txt documents, computing TF-IDF, and indexing in PostgreSQL...");
+  showFeedback(fb, "Generating 120 documents, computing TF-IDF, and writing local binary files...");
   try {
     const res = await fetch("/api/generate", { method: "POST", credentials: "same-origin" });
     if (res.status === 401) return showAuthScreen();
@@ -330,9 +337,10 @@ $("btnGenerate120").addEventListener("click", async () => {
     if (!data.ok) throw new Error(data.error || "Failed to generate corpus.");
     docsCurrentPage = 1;
     indexCurrentPage = 1;
+    binaryCurrentPage = 1;
     showFeedback(
       fb,
-      `${data.message} (${data.documents_indexed} docs, ${data.postings_created} postings, ${data.binary_bytes} bytes in ${data.binary_file})`
+      `${data.message} (${data.documents_indexed} docs, ${data.postings_created} postings, ${data.binary_bytes} B docs / ${data.index_bytes} B index)`
     );
     loadQuickSuggestions();
   } catch (err) {
@@ -362,7 +370,8 @@ $("btnIndexFolder").addEventListener("click", async () => {
     if (!data.ok) throw new Error(data.error || "Indexing failed.");
     docsCurrentPage = 1;
     indexCurrentPage = 1;
-    showFeedback(fb, `${data.message} (${data.postings_created} postings, ${data.binary_bytes} bytes)`);
+    binaryCurrentPage = 1;
+    showFeedback(fb, `${data.message} (${data.postings_created} postings, ${data.binary_bytes} B docs / ${data.index_bytes} B index)`);
     loadQuickSuggestions();
   } catch (err) {
     showFeedback(fb, `Error: ${err.message}`, true);
@@ -379,7 +388,7 @@ async function performSearch() {
     return;
   }
 
-  meta.textContent = "Searching your PostgreSQL B-Tree inverted index...";
+  meta.textContent = "Searching sorted inverted_index.bin via Binary Search O(log K)...";
   try {
     const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { credentials: "same-origin" });
     if (res.status === 401) return showAuthScreen();
@@ -716,11 +725,86 @@ function renderIndexPage() {
   pagEl.classList.remove("hidden");
 }
 
+function renderBinaryRecordsPage() {
+  const tbody = $("binaryRecordsBody");
+  const pagEl = $("binaryRecordsPagination");
+  const infoEl = $("binaryRecordsPageInfo");
+  const ctrlEl = $("binaryRecordsPageControls");
+
+  const total = lastBinaryRecords.length;
+  if (total === 0) {
+    tbody.innerHTML = `<tr><td colspan="6">No binary records stored for your account yet.</td></tr>`;
+    pagEl.classList.add("hidden");
+    return;
+  }
+
+  const totalPages = Math.ceil(total / BINARY_PER_PAGE);
+  if (binaryCurrentPage > totalPages) binaryCurrentPage = totalPages;
+  if (binaryCurrentPage < 1) binaryCurrentPage = 1;
+
+  const startIdx = (binaryCurrentPage - 1) * BINARY_PER_PAGE;
+  const endIdx = Math.min(startIdx + BINARY_PER_PAGE, total);
+  const slice = lastBinaryRecords.slice(startIdx, endIdx);
+
+  tbody.innerHTML = slice
+    .map(
+      (r) => `
+      <tr>
+        <td><strong>${escapeHtml(r.doc_id)}</strong></td>
+        <td>${escapeHtml(r.filename)}</td>
+        <td><code>${r.byte_offset}</code></td>
+        <td><code>${r.record_bytes} B</code></td>
+        <td>${escapeHtml(r.keywords)}</td>
+        <td>${escapeHtml(r.summary)}</td>
+      </tr>`
+    )
+    .join("");
+
+  infoEl.textContent = `Showing ${startIdx + 1}-${endIdx} of ${total} binary records (Page ${binaryCurrentPage} of ${totalPages})`;
+
+  if (totalPages <= 1) {
+    ctrlEl.innerHTML = "";
+  } else {
+    const nums = buildPageNumbers(binaryCurrentPage, totalPages);
+    const numButtons = nums
+      .map((n) =>
+        n === "..."
+          ? `<span class="page-ellipsis">...</span>`
+          : `<button class="page-btn ${n === binaryCurrentPage ? "active" : ""}" data-page="${n}" type="button">${n}</button>`
+      )
+      .join("");
+
+    ctrlEl.innerHTML = `
+      <button class="page-btn" data-page="${binaryCurrentPage - 1}" type="button" ${binaryCurrentPage === 1 ? "disabled" : ""}>Prev</button>
+      ${numButtons}
+      <button class="page-btn" data-page="${binaryCurrentPage + 1}" type="button" ${binaryCurrentPage === totalPages ? "disabled" : ""}>Next</button>
+    `;
+
+    ctrlEl.querySelectorAll(".page-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = Number(btn.dataset.page);
+        if (target >= 1 && target <= totalPages && target !== binaryCurrentPage) {
+          binaryCurrentPage = target;
+          renderBinaryRecordsPage();
+        }
+      });
+    });
+  }
+
+  pagEl.classList.remove("hidden");
+}
+
 async function loadIndexAndBinary(resetPage = false) {
+  const filesBody = $("binaryFilesBody");
+  const recordsBody = $("binaryRecordsBody");
   const tbody = $("indexTableBody");
-  const binBox = $("binaryMetaBox");
-  if (resetPage) indexCurrentPage = 1;
-  tbody.innerHTML = `<tr><td colspan="3">Loading your inverted index...</td></tr>`;
+  if (resetPage) {
+    indexCurrentPage = 1;
+    binaryCurrentPage = 1;
+  }
+  filesBody.innerHTML = `<tr><td colspan="6">Loading binary file metadata...</td></tr>`;
+  recordsBody.innerHTML = `<tr><td colspan="6">Loading binary records...</td></tr>`;
+  tbody.innerHTML = `<tr><td colspan="3">Loading inverted index...</td></tr>`;
   try {
     const [idxRes, binRes] = await Promise.all([
       fetch("/api/index", { credentials: "same-origin" }),
@@ -731,22 +815,36 @@ async function loadIndexAndBinary(resetPage = false) {
     const binData = await binRes.json();
     if (!idxData.ok) throw new Error(idxData.error || "Failed to load inverted index.");
 
-    if (binData.ok && binData.exists) {
-      binBox.innerHTML = `
-        <strong>Private Binary File (ir_database.bin)</strong> &bull;
-        Header: <code>${escapeHtml(binData.header)}</code> &bull;
-        Records: <strong>${binData.record_count}</strong> &bull;
-        Size: <strong>${binData.file_size} bytes</strong>
-      `;
+    const files = binData.files || [];
+    if (files.length === 0) {
+      filesBody.innerHTML = `<tr><td colspan="6">No binary files created yet.</td></tr>`;
     } else {
-      binBox.textContent = "Your private ir_database.bin has not been generated yet.";
+      filesBody.innerHTML = files
+        .map(
+          (f) => `
+          <tr>
+            <td><strong>${escapeHtml(f.name)}</strong></td>
+            <td><code>${escapeHtml(f.header)}</code></td>
+            <td><code>${escapeHtml(f.header_hex)}</code></td>
+            <td>${f.record_count}</td>
+            <td><strong>${f.file_size}</strong></td>
+            <td>${escapeHtml(f.description)}</td>
+          </tr>`
+        )
+        .join("");
     }
+
+    lastBinaryRecords = binData.records || [];
+    renderBinaryRecordsPage();
 
     lastIndexEntries = idxData.index || [];
     renderIndexPage();
   } catch (err) {
+    filesBody.innerHTML = `<tr><td colspan="6">Error: ${escapeHtml(err.message)}</td></tr>`;
+    recordsBody.innerHTML = `<tr><td colspan="6">Error: ${escapeHtml(err.message)}</td></tr>`;
     tbody.innerHTML = `<tr><td colspan="3">Error: ${escapeHtml(err.message)}</td></tr>`;
     $("indexPagination").classList.add("hidden");
+    $("binaryRecordsPagination").classList.add("hidden");
   }
 }
 

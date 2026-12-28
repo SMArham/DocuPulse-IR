@@ -711,16 +711,6 @@ th {
 .page-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .page-ellipsis { color: var(--muted); padding: 0 4px; font-size: 0.85rem; }
 
-.binary-box {
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 10px 12px;
-  margin-bottom: 12px;
-  font-size: 0.84rem;
-  color: var(--navy);
-}
-
 .feedback {
   margin-top: 10px;
   padding: 9px 12px;

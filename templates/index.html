@@ -28,7 +28,7 @@
           </div>
           <h2 class="hero-title">Search smarter.<br />Summarize faster.</h2>
           <p class="hero-subtitle">
-            Index plain-text files with custom TF-IDF, PostgreSQL B-Tree search, and clean multi-format exports.
+            Index plain-text files with custom TF-IDF, Binary Search, and local binary storage with multi-format exports.
           </p>
         </div>
 
@@ -63,7 +63,7 @@
           </li>
           <li>
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg>
-            Private per-user PostgreSQL isolation
+            Private per-user local binary DB (.bin)
           </li>
           <li>
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg>
@@ -251,14 +251,59 @@
         </div>
       </section>
 
-      <!-- TAB 5: INDEX & BINARY -->
+      <!-- TAB 5: INDEX & BINARY (BINARY FILES + DECODED RECORDS + INVERTED INDEX) -->
       <section id="tab-index" class="tab-panel">
         <div class="card">
           <div class="panel-header">
-            <h2>Inverted Index &amp; Binary</h2>
+            <h2>Binary Storage Files (<code>data/</code>)</h2>
             <button id="btnRefreshIndex" class="btn btn-secondary btn-sm" type="button">Refresh</button>
           </div>
-          <div id="binaryMetaBox" class="binary-box"></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Binary File</th>
+                  <th>Magic Header</th>
+                  <th>Hex Signature</th>
+                  <th>Records</th>
+                  <th>Size (Bytes)</th>
+                  <th>Purpose</th>
+                </tr>
+              </thead>
+              <tbody id="binaryFilesBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="panel-header">
+            <h2>Decoded Binary Records (<code>documents.bin</code>)</h2>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Doc ID</th>
+                  <th>File</th>
+                  <th>Byte Offset</th>
+                  <th>Record Size</th>
+                  <th>Top 5 Keywords</th>
+                  <th>Summary</th>
+                </tr>
+              </thead>
+              <tbody id="binaryRecordsBody"></tbody>
+            </table>
+          </div>
+          <div id="binaryRecordsPagination" class="pagination hidden">
+            <span id="binaryRecordsPageInfo" class="pagination-info"></span>
+            <div id="binaryRecordsPageControls" class="pagination-controls"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="panel-header">
+            <h2>Sorted Inverted Index (<code>inverted_index.bin</code>)</h2>
+          </div>
           <div class="table-wrap">
             <table>
               <thead>
