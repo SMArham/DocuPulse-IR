@@ -279,6 +279,11 @@
           <div class="panel-header">
             <h2>Decoded Binary Records (<code>documents.bin</code>)</h2>
           </div>
+          <div class="search-row block-search-row">
+            <input id="blockSearchInput" type="text" placeholder="Search block #, doc_id, filename, or byte offset (e.g. 1, doc_001, 10)..." />
+            <button id="btnBlockSearch" class="btn btn-primary btn-sm" type="button">Seek Block</button>
+          </div>
+          <div id="blockSearchOutput" class="block-output hidden"></div>
           <div class="table-wrap">
             <table>
               <thead>

@@ -601,3 +601,80 @@ def get_binary_inspector(user_id):
         ],
         "records": user_docs,
     }
+
+
+def _format_hex_dump(raw_bytes, base_offset):
+    """Format raw binary bytes into classic 16-byte-per-line hex + ASCII dump."""
+    lines = []
+    for i in range(0, len(raw_bytes), 16):
+        chunk = raw_bytes[i:i + 16]
+        hex_part = " ".join(f"{b:02X}" for b in chunk).ljust(47)
+        ascii_part = "".join(chr(b) if 32 <= b <= 126 else "." for b in chunk)
+        lines.append(f"{base_offset + i:06d}  {hex_part}  |{ascii_part}|")
+    return "\n".join(lines)
+
+
+def seek_binary_block(user_id, query):
+    """
+    Search a user's binary record by doc_id, filename, block number (1-based),
+    or exact byte_offset, then read its raw bytes via direct f.seek(offset).
+    """
+    q = (query or "").strip().lower()
+    if not q:
+        return None
+
+    with _lock:
+        all_docs = _read_docs_unlocked(with_offsets=True)
+        user_docs = [d for d in all_docs if d["user_id"] == user_id]
+        if not user_docs:
+            return None
+
+        target = None
+        target_block_num = None
+
+        # Match exact doc_id or filename
+        for idx, d in enumerate(user_docs, start=1):
+            if d["doc_id"].lower() == q or d["filename"].lower() == q:
+                target = d
+                target_block_num = idx
+                break
+
+        # Match exact byte_offset or 1-based block number
+        if target is None and q.isdigit():
+            num = int(q)
+            for idx, d in enumerate(user_docs, start=1):
+                if d["byte_offset"] == num:
+                    target = d
+                    target_block_num = idx
+                    break
+            if target is None and 1 <= num <= len(user_docs):
+                target = user_docs[num - 1]
+                target_block_num = num
+
+        # Match partial filename/doc_id
+        if target is None:
+            for idx, d in enumerate(user_docs, start=1):
+                if q in d["doc_id"].lower() or q in d["filename"].lower():
+                    target = d
+                    target_block_num = idx
+                    break
+
+        if target is None:
+            return None
+
+        # Direct random-access binary seek!
+        with open(DOCS_BIN, "rb") as f:
+            f.seek(target["byte_offset"])
+            raw = f.read(target["record_bytes"])
+
+    return {
+        "block_number": target_block_num,
+        "doc_id": target["doc_id"],
+        "filename": target["filename"],
+        "byte_offset": target["byte_offset"],
+        "record_bytes": target["record_bytes"],
+        "end_offset": target["byte_offset"] + target["record_bytes"],
+        "keywords": target["keywords"],
+        "summary": target["summary"],
+        "hex_dump": _format_hex_dump(raw, target["byte_offset"]),
+    }

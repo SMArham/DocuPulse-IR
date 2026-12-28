@@ -287,6 +287,22 @@ def api_binary():
         return jsonify({"ok": False, "error": str(exc)}), 500
 
 
+@app.route("/api/binary/block", methods=["GET"])
+@login_required
+def api_binary_block():
+    try:
+        user_id = session["user_id"]
+        q = (request.args.get("q") or "").strip()
+        if not q:
+            return jsonify({"ok": False, "error": "Enter a block #, doc_id, filename, or byte offset."}), 400
+        block = store.seek_binary_block(user_id, q)
+        if not block:
+            return jsonify({"ok": False, "error": f"No binary block found for '{q}'."}), 404
+        return jsonify({"ok": True, "block": block})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
 @app.route("/api/summarize", methods=["POST"])
 @login_required
 def api_summarize():

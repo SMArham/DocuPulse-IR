@@ -106,6 +106,9 @@ function clearUserState() {
   $("binaryFilesBody").innerHTML = "";
   $("binaryRecordsBody").innerHTML = "";
   $("binaryRecordsPagination").classList.add("hidden");
+  $("blockSearchInput").value = "";
+  $("blockSearchOutput").classList.add("hidden");
+  $("blockSearchOutput").innerHTML = "";
   $("setupFeedback").classList.add("hidden");
   $("customFolderInput").value = "";
   $("tourModal").classList.add("hidden");
@@ -849,6 +852,43 @@ async function loadIndexAndBinary(resetPage = false) {
 }
 
 $("btnRefreshIndex").addEventListener("click", () => loadIndexAndBinary(true));
+
+async function seekBinaryBlock() {
+  const q = $("blockSearchInput").value.trim();
+  const out = $("blockSearchOutput");
+  if (!q) {
+    out.classList.remove("hidden");
+    out.innerHTML = `<p style="color:#dc2626;margin:0;">Enter a block #, doc_id, filename, or byte offset.</p>`;
+    return;
+  }
+  try {
+    const res = await fetch(`/api/binary/block?q=${encodeURIComponent(q)}`, { credentials: "same-origin" });
+    if (res.status === 401) return showAuthScreen();
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || "Block not found.");
+    const b = data.block;
+    out.classList.remove("hidden");
+    out.innerHTML = `
+      <div class="block-meta">
+        <strong>Block #${b.block_number}</strong> &bull;
+        <code>${escapeHtml(b.doc_id)}</code> (${escapeHtml(b.filename)}) &bull;
+        Offset: <code>${b.byte_offset}</code>&ndash;<code>${b.end_offset}</code> &bull;
+        Size: <strong>${b.record_bytes} B</strong>
+      </div>
+      <p class="block-detail"><strong>Keywords:</strong> ${escapeHtml(b.keywords)}</p>
+      <p class="block-detail"><strong>Summary:</strong> ${escapeHtml(b.summary)}</p>
+      <pre class="hex-dump">${escapeHtml(b.hex_dump)}</pre>
+    `;
+  } catch (err) {
+    out.classList.remove("hidden");
+    out.innerHTML = `<p style="color:#dc2626;margin:0;">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+$("btnBlockSearch").addEventListener("click", seekBinaryBlock);
+$("blockSearchInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") seekBinaryBlock();
+});
 
 // ============ UNIFIED GLOBAL EXPORT MODAL ============
 function setExportButtonsDisabled(disabled) {
