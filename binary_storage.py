@@ -20,7 +20,8 @@ from datetime import datetime
 from ir_engine import merge_sort
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(BASE_DIR, "data")
+IS_VERCEL = bool(os.environ.get("VERCEL"))
+DATA_DIR = os.path.join("/tmp", "docupulse_binary") if IS_VERCEL else os.path.join(BASE_DIR, "data")
 
 USERS_BIN = os.path.join(DATA_DIR, "users.bin")
 DOCS_BIN = os.path.join(DATA_DIR, "documents.bin")
