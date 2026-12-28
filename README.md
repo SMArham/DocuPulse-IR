@@ -24,10 +24,17 @@ Flask Backend (Python — Localhost)
    └── exporters.py       (Custom DOCX, PDF 1.4, TXT, CSV builders)
         │
         ▼
-Local Binary Files (data/)
-   ├── users.bin          (Magic: IRUS01 — accounts & PBKDF2-SHA256 hashes)
-   ├── documents.bin      (Magic: IRDB01 — doc IDs, keywords, summaries & byte offsets)
-   └── inverted_index.bin (Magic: IRIX01 — Merge-Sorted postings for Binary Search)
+```text
+Local Storage Layout (data/ — auto-created on first run)
+├── .secret_key                    # Flask session cookie signing key
+├── binary/                        # PRIMARY SOURCE OF TRUTH (custom binary engine)
+│   ├── users.bin                  # Magic: IRUS01 — accounts & PBKDF2-SHA256 hashes
+│   ├── documents.bin              # Magic: IRDB01 — spanned 512B blocks & metadata
+│   └── inverted_index.bin         # Magic: IRIX01 — Merge-Sorted postings (Binary Search)
+├── docupulse.db                   # Auto-synced browsable SQLite snapshot (hashes masked)
+└── reports/                       # Auto-generated human-readable views (no CLI needed)
+    ├── binary_report.txt          # Files, 512B block map, pointers, bytes & records
+    └── hex_preview.txt            # Formatted 16-byte Hex + ASCII dump of all .bin files
 ```
 
 ---

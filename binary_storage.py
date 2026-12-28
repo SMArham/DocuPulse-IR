@@ -2,10 +2,15 @@
 Pure Local Custom Binary File Database Engine — DocuPulse IR.
 ZERO PostgreSQL, ZERO SQL, ZERO pickle, ZERO external database libraries.
 
-Stores all application data in 3 structured binary files inside data/:
+Stores primary data in 3 custom binary files inside data/binary/:
   1. users.bin          (Magic: 'IRUS01') — salted PBKDF2-SHA256 accounts
-  2. documents.bin      (Magic: 'IRDB01') — document metadata, keywords & summaries
+  2. documents.bin      (Magic: 'IRDB01') — document metadata, keywords & 512B spanned blocks
   3. inverted_index.bin (Magic: 'IRIX01') — sorted postings searched via Binary Search O(log K)
+
+Automatically mirrors readable inspection artifacts after every write (no commands needed):
+  - data/docupulse.db                 — browsable SQLite snapshot (built-in sqlite3)
+  - data/reports/binary_report.txt    — human-readable report (blocks, pointers, bytes, records)
+  - data/reports/hex_preview.txt      — formatted 16-byte Hex + ASCII dump of all .bin files
 
 All writes are atomic (temp file + os.replace) and guarded by a threading.Lock.
 """
@@ -13,6 +18,7 @@ All writes are atomic (temp file + os.replace) and guarded by a threading.Lock.
 import hashlib
 import hmac
 import os
+import sqlite3
 import struct
 import threading
 from datetime import datetime
@@ -22,10 +28,16 @@ from ir_engine import merge_sort
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_VERCEL = bool(os.environ.get("VERCEL"))
 DATA_DIR = os.path.join("/tmp", "docupulse_binary") if IS_VERCEL else os.path.join(BASE_DIR, "data")
+BINARY_DIR = os.path.join(DATA_DIR, "binary")
+REPORTS_DIR = os.path.join(DATA_DIR, "reports")
 
-USERS_BIN = os.path.join(DATA_DIR, "users.bin")
-DOCS_BIN = os.path.join(DATA_DIR, "documents.bin")
-INDEX_BIN = os.path.join(DATA_DIR, "inverted_index.bin")
+USERS_BIN = os.path.join(BINARY_DIR, "users.bin")
+DOCS_BIN = os.path.join(BINARY_DIR, "documents.bin")
+INDEX_BIN = os.path.join(BINARY_DIR, "inverted_index.bin")
+
+SNAPSHOT_DB = os.path.join(DATA_DIR, "docupulse.db")
+READABLE_REPORT = os.path.join(REPORTS_DIR, "binary_report.txt")
+HEX_PREVIEW_REPORT = os.path.join(REPORTS_DIR, "hex_preview.txt")
 
 MAGIC_USERS = b"IRUS01"
 MAGIC_DOCS = b"IRDB01"
@@ -83,6 +95,18 @@ def _build_block_map(all_docs_with_offsets, file_size):
 
 def _ensure_data_dir():
     os.makedirs(DATA_DIR, exist_ok=True)
+    os.makedirs(BINARY_DIR, exist_ok=True)
+    os.makedirs(REPORTS_DIR, exist_ok=True)
+
+
+def _migrate_legacy_bin_files():
+    """Move legacy data/*.bin files into data/binary/*.bin once with zero data loss."""
+    _ensure_data_dir()
+    for name in ("users.bin", "documents.bin", "inverted_index.bin"):
+        old_path = os.path.join(DATA_DIR, name)
+        new_path = os.path.join(BINARY_DIR, name)
+        if os.path.exists(old_path) and not os.path.exists(new_path):
+            os.replace(old_path, new_path)
 
 
 def _atomic_write(filepath, data_bytes):
@@ -211,6 +235,7 @@ def create_user(username, password):
         }
         users.append(record)
         _write_users_unlocked(users)
+        _sync_readable_artifacts_unlocked()
         return {"user_id": next_id, "username": clean_user}
 
 
@@ -408,6 +433,7 @@ def replace_corpus(user_id, docs, postings):
         all_entries = _read_index_unlocked()
         updated_entries = _rebuild_index_entries_for_user(all_entries, user_id, postings)
         idx_bytes = _write_index_unlocked(updated_entries)
+        _sync_readable_artifacts_unlocked()
         return doc_bytes, idx_bytes
 
 
@@ -456,6 +482,7 @@ def add_single_document(user_id, doc, postings):
             })
 
         idx_bytes = _write_index_unlocked(kept_entries)
+        _sync_readable_artifacts_unlocked()
         return doc_bytes, idx_bytes
 
 
@@ -481,6 +508,7 @@ def delete_document(user_id, doc_id):
                         "postings": kept_posts,
                     })
         _write_index_unlocked(new_entries)
+        _sync_readable_artifacts_unlocked()
         return True
 
 
@@ -760,3 +788,254 @@ def seek_binary_block(user_id, query):
         "summary": target["summary"],
         "hex_dump": _format_hex_dump(raw, target["byte_offset"]),
     }
+
+
+# ============ AUTO-SYNCED READABLE VIEWS (.DB + .TXT REPORTS) ============
+def _sync_readable_artifacts_unlocked():
+    """
+    Auto-generate human-readable inspection views directly from the primary .bin files:
+      1. data/docupulse.db               (browsable SQLite snapshot, hashes masked)
+      2. data/reports/binary_report.txt  (tables: files, 512B blocks, pointers, records, index)
+      3. data/reports/hex_preview.txt    (16-byte-per-line Hex + ASCII dump of all .bin files)
+    Never throws on transient viewer locks so primary binary writes remain rock-solid.
+    """
+    _ensure_data_dir()
+    users = _read_users_unlocked()
+    docs = _read_docs_unlocked(with_offsets=True)
+    entries = _read_index_unlocked()
+
+    docs_size = os.path.getsize(DOCS_BIN) if os.path.exists(DOCS_BIN) else 0
+    users_size = os.path.getsize(USERS_BIN) if os.path.exists(USERS_BIN) else 0
+    index_size = os.path.getsize(INDEX_BIN) if os.path.exists(INDEX_BIN) else 0
+    blocks = _build_block_map(docs, docs_size)
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    file_rows = [
+        ("users.bin", "IRUS01", _hex_header(MAGIC_USERS), len(users), users_size, "Accounts & PBKDF2-SHA256 hashes"),
+        ("documents.bin", "IRDB01", _hex_header(MAGIC_DOCS), len(docs), docs_size, f"Spanned docs ({len(blocks)} x {BLOCK_SIZE}B blocks)"),
+        ("inverted_index.bin", "IRIX01", _hex_header(MAGIC_INDEX), len(entries), index_size, "Sorted postings (Binary Search O(log K))"),
+    ]
+
+    doc_ptr = {(d["user_id"], d["doc_id"]): d for d in docs}
+
+    # 1. Human-readable report (data/reports/binary_report.txt)
+    sep = "=" * 92
+    thin = "-" * 92
+    lines = [
+        sep,
+        "  DOCUPULSE IR - BINARY STORAGE & BLOCK ADDRESS REPORT (AUTO-GENERATED)",
+        f"  Updated: {now_str}   |   Logical Block Size: {BLOCK_SIZE} B (Spanned)",
+        "  Primary Source of Truth: data/binary/*.bin  (Zero external DBMS)",
+        sep,
+        "",
+        "1. BINARY FILES OVERVIEW",
+        thin,
+        f"{'FILE':<20} {'MAGIC':<8} {'RECORDS':<9} {'BYTES':<10} {'HEX SIGNATURE':<20} PURPOSE",
+        thin,
+    ]
+    for name, magic, hex_sig, cnt, sz, desc in file_rows:
+        lines.append(f"{name:<20} {magic:<8} {cnt:<9} {sz:<10} {hex_sig:<20} {desc}")
+
+    lines.extend([
+        "",
+        f"2. BLOCK ADDRESS MAP (documents.bin - {len(blocks)} x {BLOCK_SIZE} B blocks)",
+        thin,
+        f"{'BLOCK':<7} {'HEX ADDR':<10} {'BYTE RANGE':<15} {'RECS':<6} {'USED / FREE':<18} {'FILL':<8} DOC IDs",
+        thin,
+    ])
+    for b in blocks:
+        doc_str = ", ".join(b["doc_ids"]) if b["doc_ids"] else "-"
+        lines.append(
+            f"B{b['block_id']:<6} {b['block_addr']:<10} {b['byte_range']:<15} "
+            f"{b['record_count']:<6} {str(b['used_bytes']) + ' / ' + str(b['free_bytes']) + ' B':<18} "
+            f"{str(b['utilization_pct']) + '%':<8} {doc_str}"
+        )
+
+    lines.extend([
+        "",
+        f"3. USERS ({len(users)} records in users.bin - password hashes masked)",
+        thin,
+        f"{'USER_ID':<9} {'USERNAME':<32} {'CREATED_AT':<22} PASSWORD_HASH",
+        thin,
+    ])
+    for u in users:
+        lines.append(f"{u['user_id']:<9} {u['username']:<32} {u['created_at']:<22} <PBKDF2-SHA256>")
+
+    lines.extend([
+        "",
+        f"4. DECODED DOCUMENTS ({len(docs)} records in documents.bin)",
+        thin,
+        f"{'USER':<5} {'DOC_ID':<9} {'BLOCK':<6} {'HEX ADDR':<10} {'OFFSET':<8} {'SIZE':<7} {'FILE':<22} KEYWORDS",
+        thin,
+    ])
+    for d in docs:
+        lines.append(
+            f"{d['user_id']:<5} {d['doc_id']:<9} B{d['block_id']:<5} {d['block_addr']:<10} "
+            f"{d['byte_offset']:<8} {str(d['record_bytes']) + ' B':<7} {d['filename'][:21]:<22} {d['keywords']}"
+        )
+        lines.append(f"      Summary: {d['summary']}")
+
+    lines.extend([
+        "",
+        f"5. SORTED INVERTED INDEX ({len(entries)} entries in inverted_index.bin)",
+        thin,
+    ])
+    for e in entries:
+        p_parts = []
+        for p in e["postings"]:
+            target = doc_ptr.get((e["user_id"], p["doc_id"]))
+            if target:
+                p_parts.append(f"{p['doc_id']} @ B{target['block_id']}[{target['block_addr']}] ({p['tfidf_score']})")
+            else:
+                p_parts.append(f"{p['doc_id']} ({p['tfidf_score']})")
+        lines.append(f"u{e['user_id']} | {e['keyword']:<20} -> {', '.join(p_parts)}")
+
+    _atomic_write(READABLE_REPORT, ("\n".join(lines) + "\n").encode("utf-8"))
+
+    # 2. Raw Hex + ASCII dump (data/reports/hex_preview.txt)
+    hex_sections = [
+        sep,
+        "  DOCUPULSE IR - RAW BINARY HEX & ASCII PREVIEW (AUTO-GENERATED)",
+        f"  Updated: {now_str}   |   No Format-Hex command needed",
+        sep,
+    ]
+    for label, fpath in (
+        ("users.bin (IRUS01)", USERS_BIN),
+        ("documents.bin (IRDB01)", DOCS_BIN),
+        ("inverted_index.bin (IRIX01)", INDEX_BIN),
+    ):
+        hex_sections.append(f"\n=== {label} ===")
+        if os.path.exists(fpath):
+            raw = open(fpath, "rb").read()
+            hex_sections.append(f"Total Size: {len(raw)} bytes")
+            # Cap preview at first 4096 bytes per file so report stays snappy
+            preview = raw[:4096]
+            hex_sections.append(_format_hex_dump(preview, 0))
+            if len(raw) > 4096:
+                hex_sections.append(f"... ({len(raw) - 4096} more bytes; use Seek Block in UI for any offset)")
+        else:
+            hex_sections.append("(File not created yet)")
+    _atomic_write(HEX_PREVIEW_REPORT, ("\n".join(hex_sections) + "\n").encode("utf-8"))
+
+    # 3. Auto-synced browsable SQLite mirror (data/docupulse.db)
+    tmp_db = f"{SNAPSHOT_DB}.tmp"
+    if os.path.exists(tmp_db):
+        os.remove(tmp_db)
+    conn = sqlite3.connect(tmp_db)
+    try:
+        cur = conn.cursor()
+        cur.executescript(
+            """
+            CREATE TABLE binary_files (
+                filename TEXT PRIMARY KEY,
+                magic_header TEXT,
+                hex_signature TEXT,
+                record_count INTEGER,
+                file_size_bytes INTEGER,
+                purpose TEXT
+            );
+            CREATE TABLE blocks (
+                block_id INTEGER PRIMARY KEY,
+                block_addr TEXT,
+                byte_range TEXT,
+                block_size_bytes INTEGER,
+                used_bytes INTEGER,
+                free_bytes INTEGER,
+                utilization_pct REAL,
+                record_count INTEGER,
+                doc_ids TEXT
+            );
+            CREATE TABLE users (
+                user_id INTEGER PRIMARY KEY,
+                username TEXT,
+                created_at TEXT,
+                password_hash TEXT
+            );
+            CREATE TABLE documents (
+                user_id INTEGER,
+                doc_id TEXT,
+                filename TEXT,
+                block_id INTEGER,
+                block_addr TEXT,
+                offset_in_block INTEGER,
+                byte_offset INTEGER,
+                record_bytes INTEGER,
+                keywords TEXT,
+                summary TEXT,
+                PRIMARY KEY (user_id, doc_id)
+            );
+            CREATE TABLE inverted_index (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER,
+                keyword TEXT,
+                doc_id TEXT,
+                block_id INTEGER,
+                block_addr TEXT,
+                byte_offset INTEGER,
+                tfidf_score REAL
+            );
+            """
+        )
+        cur.executemany("INSERT INTO binary_files VALUES (?, ?, ?, ?, ?, ?)", file_rows)
+        cur.executemany(
+            "INSERT INTO blocks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    b["block_id"], b["block_addr"], b["byte_range"], b["block_size"],
+                    b["used_bytes"], b["free_bytes"], b["utilization_pct"],
+                    b["record_count"], ", ".join(b["doc_ids"]),
+                )
+                for b in blocks
+            ],
+        )
+        cur.executemany(
+            "INSERT INTO users VALUES (?, ?, ?, ?)",
+            [(u["user_id"], u["username"], u["created_at"], "<PBKDF2-SHA256>") for u in users],
+        )
+        cur.executemany(
+            "INSERT INTO documents VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    d["user_id"], d["doc_id"], d["filename"], d["block_id"],
+                    d["block_addr"], d["offset_in_block"], d["byte_offset"],
+                    d["record_bytes"], d["keywords"], d["summary"],
+                )
+                for d in docs
+            ],
+        )
+        idx_rows = []
+        for e in entries:
+            for p in e["postings"]:
+                target = doc_ptr.get((e["user_id"], p["doc_id"]))
+                idx_rows.append((
+                    e["user_id"], e["keyword"], p["doc_id"],
+                    target["block_id"] if target else None,
+                    target["block_addr"] if target else None,
+                    target["byte_offset"] if target else None,
+                    p["tfidf_score"],
+                ))
+        cur.executemany(
+            "INSERT INTO inverted_index (user_id, keyword, doc_id, block_id, block_addr, byte_offset, tfidf_score) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            idx_rows,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    try:
+        os.replace(tmp_db, SNAPSHOT_DB)
+    except OSError:
+        # On Windows, if VS Code SQLite viewer temporarily holds the file, keep primary .bin safe
+        if os.path.exists(tmp_db):
+            os.remove(tmp_db)
+
+
+def initialize_storage():
+    """Migrate legacy data/*.bin files into data/binary/ and refresh readable views."""
+    with _lock:
+        _migrate_legacy_bin_files()
+        if any(os.path.exists(p) for p in (USERS_BIN, DOCS_BIN, INDEX_BIN)):
+            _sync_readable_artifacts_unlocked()
+
+
+initialize_storage()
