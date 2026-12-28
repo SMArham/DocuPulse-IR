@@ -25,13 +25,12 @@ Flask Backend (Python — Localhost)
         │
         ▼
 ```text
-Local Storage Layout (data/ — auto-created on first run)
+Local Storage Layout (data/ — RAM Cache + Hard Disk Binary Files)
 ├── .secret_key                    # Flask session cookie signing key
-├── binary/                        # PRIMARY SOURCE OF TRUTH (custom binary engine)
+├── binary/                        # PRIMARY STORAGE (zero DBMS / zero SQLite / zero SQL)
 │   ├── users.bin                  # Magic: IRUS01 — accounts & PBKDF2-SHA256 hashes
 │   ├── documents.bin              # Magic: IRDB01 — spanned 512B blocks & metadata
 │   └── inverted_index.bin         # Magic: IRIX01 — Merge-Sorted postings (Binary Search)
-├── docupulse.db                   # Auto-synced browsable SQLite snapshot (hashes masked)
 └── reports/                       # Auto-generated human-readable views (no CLI needed)
     ├── binary_report.txt          # Files, 512B block map, pointers, bytes & records
     └── hex_preview.txt            # Formatted 16-byte Hex + ASCII dump of all .bin files

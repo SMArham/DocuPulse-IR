@@ -1,24 +1,22 @@
 """
 Pure Local Custom Binary File Database Engine — DocuPulse IR.
-ZERO PostgreSQL, ZERO SQL, ZERO pickle, ZERO external database libraries.
+ZERO PostgreSQL, ZERO SQLite, ZERO SQL, ZERO pickle, ZERO external database libraries.
 
-Stores primary data in 3 custom binary files inside data/binary/:
+Architecture: RAM Cache (_RAM_CACHE) + Atomic Hard-Disk Binary Files (data/binary/*.bin):
   1. users.bin          (Magic: 'IRUS01') — salted PBKDF2-SHA256 accounts
   2. documents.bin      (Magic: 'IRDB01') — document metadata, keywords & 512B spanned blocks
   3. inverted_index.bin (Magic: 'IRIX01') — sorted postings searched via Binary Search O(log K)
 
-Automatically mirrors readable inspection artifacts after every write (no commands needed):
-  - data/docupulse.db                 — browsable SQLite snapshot (built-in sqlite3)
-  - data/reports/binary_report.txt    — human-readable report (blocks, pointers, bytes, records)
+Automatically updates human-readable inspection reports after every write (no commands needed):
+  - data/reports/binary_report.txt    — readable report (blocks, pointers, bytes, records)
   - data/reports/hex_preview.txt      — formatted 16-byte Hex + ASCII dump of all .bin files
 
-All writes are atomic (temp file + os.replace) and guarded by a threading.Lock.
+All disk writes are atomic (temp file + os.replace) and guarded by a threading.Lock.
 """
 
 import hashlib
 import hmac
 import os
-import sqlite3
 import struct
 import threading
 from datetime import datetime
@@ -35,7 +33,6 @@ USERS_BIN = os.path.join(BINARY_DIR, "users.bin")
 DOCS_BIN = os.path.join(BINARY_DIR, "documents.bin")
 INDEX_BIN = os.path.join(BINARY_DIR, "inverted_index.bin")
 
-SNAPSHOT_DB = os.path.join(DATA_DIR, "docupulse.db")
 READABLE_REPORT = os.path.join(REPORTS_DIR, "binary_report.txt")
 HEX_PREVIEW_REPORT = os.path.join(REPORTS_DIR, "hex_preview.txt")
 
@@ -45,6 +42,12 @@ MAGIC_INDEX = b"IRIX01"
 BLOCK_SIZE = 512  # Classic 512-byte logical disk block size
 
 _lock = threading.Lock()
+_RAM_CACHE = {
+    "loaded": False,
+    "users": [],
+    "docs": [],
+    "entries": [],
+}
 
 
 def _block_info(byte_offset):
@@ -176,8 +179,17 @@ def verify_password(password, stored_hash):
     return hmac.compare_digest(dk, expected_dk)
 
 
+def _ensure_ram_loaded_unlocked():
+    """Load binary files from hard disk into RAM cache once (or on cold start)."""
+    if not _RAM_CACHE["loaded"]:
+        _RAM_CACHE["users"] = _read_users_disk_unlocked()
+        _RAM_CACHE["docs"] = _read_docs_disk_unlocked(with_offsets=True)
+        _RAM_CACHE["entries"] = _read_index_disk_unlocked()
+        _RAM_CACHE["loaded"] = True
+
+
 # ============ USERS.BIN (IRUS01) ============
-def _read_users_unlocked():
+def _read_users_disk_unlocked():
     buf, count = _read_header(USERS_BIN, MAGIC_USERS)
     if buf is None:
         return []
@@ -200,6 +212,11 @@ def _read_users_unlocked():
     return users
 
 
+def _read_users_unlocked():
+    _ensure_ram_loaded_unlocked()
+    return list(_RAM_CACHE["users"])
+
+
 def _write_users_unlocked(users):
     out = bytearray()
     out.extend(MAGIC_USERS)
@@ -209,7 +226,10 @@ def _write_users_unlocked(users):
         out.extend(_pack_lp_string(u["username"]))
         out.extend(_pack_lp_string(u["password_hash"]))
         out.extend(_pack_lp_string(u["created_at"]))
-    return _atomic_write(USERS_BIN, bytes(out))
+    size = _atomic_write(USERS_BIN, bytes(out))
+    _RAM_CACHE["users"] = list(users)
+    _RAM_CACHE["loaded"] = True
+    return size
 
 
 def create_user(username, password):
@@ -252,7 +272,7 @@ def authenticate_user(username, password):
 
 
 # ============ DOCUMENTS.BIN (IRDB01) ============
-def _read_docs_unlocked(with_offsets=False):
+def _read_docs_disk_unlocked(with_offsets=False):
     buf, count = _read_header(DOCS_BIN, MAGIC_DOCS)
     if buf is None:
         return []
@@ -288,22 +308,47 @@ def _read_docs_unlocked(with_offsets=False):
     return docs
 
 
+def _read_docs_unlocked(with_offsets=False):
+    _ensure_ram_loaded_unlocked()
+    return [dict(d) for d in _RAM_CACHE["docs"]]
+
+
 def _write_docs_unlocked(docs):
     out = bytearray()
     out.extend(MAGIC_DOCS)
     out.extend(struct.pack(">I", len(docs)))
+    cached_docs = []
     for d in docs:
+        rec_start = len(out)
         out.extend(struct.pack(">I", int(d["user_id"])))
         out.extend(_pack_lp_string(d["doc_id"]))
         out.extend(_pack_lp_string(d["filename"]))
         out.extend(_pack_lp_string(d["filepath"]))
         out.extend(_pack_lp_string(d["keywords"]))
         out.extend(_pack_lp_string(d["summary"]))
-    return _atomic_write(DOCS_BIN, bytes(out))
+        rec_len = len(out) - rec_start
+        binfo = _block_info(rec_start)
+        cached_docs.append({
+            "user_id": int(d["user_id"]),
+            "doc_id": d["doc_id"],
+            "filename": d["filename"],
+            "filepath": d["filepath"],
+            "keywords": d["keywords"],
+            "summary": d["summary"],
+            "byte_offset": rec_start,
+            "record_bytes": rec_len,
+            "block_id": binfo["block_id"],
+            "block_addr": binfo["block_addr"],
+            "offset_in_block": binfo["offset_in_block"],
+        })
+    size = _atomic_write(DOCS_BIN, bytes(out))
+    _RAM_CACHE["docs"] = cached_docs
+    _RAM_CACHE["loaded"] = True
+    return size
 
 
 # ============ INVERTED_INDEX.BIN (IRIX01 — SORTED FOR BINARY SEARCH) ============
-def _read_index_unlocked():
+def _read_index_disk_unlocked():
     """
     Each sorted entry:
       { "user_id": int, "keyword": str, "postings": [{"doc_id": str, "tfidf_score": float}, ...] }
@@ -342,6 +387,11 @@ def _read_index_unlocked():
     return entries
 
 
+def _read_index_unlocked():
+    _ensure_ram_loaded_unlocked()
+    return list(_RAM_CACHE["entries"])
+
+
 def _write_index_unlocked(entries):
     """Sort entries by (user_id, keyword) via custom Merge Sort and write atomically."""
     sortable = [((e["user_id"], e["keyword"]), (e["user_id"], e["keyword"]), e) for e in entries]
@@ -350,17 +400,31 @@ def _write_index_unlocked(entries):
     out = bytearray()
     out.extend(MAGIC_INDEX)
     out.extend(struct.pack(">I", len(sorted_entries)))
+    cached_entries = []
     for e in sorted_entries:
         out.extend(struct.pack(">I", int(e["user_id"])))
         out.extend(_pack_lp_string(e["keyword"]))
-        # Sort postings descending by tfidf_score
         p_sortable = [(p["doc_id"], float(p["tfidf_score"]), p) for p in e["postings"]]
         sorted_posts = [row[2] for row in merge_sort(p_sortable, key_index=1, descending=True)]
         out.extend(struct.pack(">I", len(sorted_posts)))
+        clean_posts = []
         for p in sorted_posts:
+            score_val = float(p["tfidf_score"])
             out.extend(_pack_lp_string(p["doc_id"]))
-            out.extend(struct.pack(">d", float(p["tfidf_score"])))
-    return _atomic_write(INDEX_BIN, bytes(out))
+            out.extend(struct.pack(">d", score_val))
+            clean_posts.append({
+                "doc_id": p["doc_id"],
+                "tfidf_score": round(score_val, 6),
+            })
+        cached_entries.append({
+            "user_id": int(e["user_id"]),
+            "keyword": e["keyword"],
+            "postings": clean_posts,
+        })
+    size = _atomic_write(INDEX_BIN, bytes(out))
+    _RAM_CACHE["entries"] = cached_entries
+    _RAM_CACHE["loaded"] = True
+    return size
 
 
 def _binary_search_entry(sorted_entries, user_id, keyword):
@@ -790,14 +854,13 @@ def seek_binary_block(user_id, query):
     }
 
 
-# ============ AUTO-SYNCED READABLE VIEWS (.DB + .TXT REPORTS) ============
+# ============ AUTO-SYNCED READABLE REPORTS (NO SQLITE / NO EXTERNAL DB) ============
 def _sync_readable_artifacts_unlocked():
     """
-    Auto-generate human-readable inspection views directly from the primary .bin files:
-      1. data/docupulse.db               (browsable SQLite snapshot, hashes masked)
-      2. data/reports/binary_report.txt  (tables: files, 512B blocks, pointers, records, index)
-      3. data/reports/hex_preview.txt    (16-byte-per-line Hex + ASCII dump of all .bin files)
-    Never throws on transient viewer locks so primary binary writes remain rock-solid.
+    Auto-generate human-readable inspection reports directly from the primary .bin files:
+      1. data/reports/binary_report.txt  (tables: files, 512B blocks, pointers, bytes, records)
+      2. data/reports/hex_preview.txt    (16-byte-per-line Hex + ASCII dump of all .bin files)
+    Zero SQLite, zero SQL, zero external database engines.
     """
     _ensure_data_dir()
     users = _read_users_unlocked()
@@ -825,7 +888,7 @@ def _sync_readable_artifacts_unlocked():
         sep,
         "  DOCUPULSE IR - BINARY STORAGE & BLOCK ADDRESS REPORT (AUTO-GENERATED)",
         f"  Updated: {now_str}   |   Logical Block Size: {BLOCK_SIZE} B (Spanned)",
-        "  Primary Source of Truth: data/binary/*.bin  (Zero external DBMS)",
+        "  Storage: RAM Cache + Hard Disk Binary Files (data/binary/*.bin) — ZERO DBMS / SQL",
         sep,
         "",
         "1. BINARY FILES OVERVIEW",
@@ -908,7 +971,6 @@ def _sync_readable_artifacts_unlocked():
         if os.path.exists(fpath):
             raw = open(fpath, "rb").read()
             hex_sections.append(f"Total Size: {len(raw)} bytes")
-            # Cap preview at first 4096 bytes per file so report stays snappy
             preview = raw[:4096]
             hex_sections.append(_format_hex_dump(preview, 0))
             if len(raw) > 4096:
@@ -917,123 +979,13 @@ def _sync_readable_artifacts_unlocked():
             hex_sections.append("(File not created yet)")
     _atomic_write(HEX_PREVIEW_REPORT, ("\n".join(hex_sections) + "\n").encode("utf-8"))
 
-    # 3. Auto-synced browsable SQLite mirror (data/docupulse.db)
-    tmp_db = f"{SNAPSHOT_DB}.tmp"
-    if os.path.exists(tmp_db):
-        os.remove(tmp_db)
-    conn = sqlite3.connect(tmp_db)
-    try:
-        cur = conn.cursor()
-        cur.executescript(
-            """
-            CREATE TABLE binary_files (
-                filename TEXT PRIMARY KEY,
-                magic_header TEXT,
-                hex_signature TEXT,
-                record_count INTEGER,
-                file_size_bytes INTEGER,
-                purpose TEXT
-            );
-            CREATE TABLE blocks (
-                block_id INTEGER PRIMARY KEY,
-                block_addr TEXT,
-                byte_range TEXT,
-                block_size_bytes INTEGER,
-                used_bytes INTEGER,
-                free_bytes INTEGER,
-                utilization_pct REAL,
-                record_count INTEGER,
-                doc_ids TEXT
-            );
-            CREATE TABLE users (
-                user_id INTEGER PRIMARY KEY,
-                username TEXT,
-                created_at TEXT,
-                password_hash TEXT
-            );
-            CREATE TABLE documents (
-                user_id INTEGER,
-                doc_id TEXT,
-                filename TEXT,
-                block_id INTEGER,
-                block_addr TEXT,
-                offset_in_block INTEGER,
-                byte_offset INTEGER,
-                record_bytes INTEGER,
-                keywords TEXT,
-                summary TEXT,
-                PRIMARY KEY (user_id, doc_id)
-            );
-            CREATE TABLE inverted_index (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER,
-                keyword TEXT,
-                doc_id TEXT,
-                block_id INTEGER,
-                block_addr TEXT,
-                byte_offset INTEGER,
-                tfidf_score REAL
-            );
-            """
-        )
-        cur.executemany("INSERT INTO binary_files VALUES (?, ?, ?, ?, ?, ?)", file_rows)
-        cur.executemany(
-            "INSERT INTO blocks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            [
-                (
-                    b["block_id"], b["block_addr"], b["byte_range"], b["block_size"],
-                    b["used_bytes"], b["free_bytes"], b["utilization_pct"],
-                    b["record_count"], ", ".join(b["doc_ids"]),
-                )
-                for b in blocks
-            ],
-        )
-        cur.executemany(
-            "INSERT INTO users VALUES (?, ?, ?, ?)",
-            [(u["user_id"], u["username"], u["created_at"], "<PBKDF2-SHA256>") for u in users],
-        )
-        cur.executemany(
-            "INSERT INTO documents VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            [
-                (
-                    d["user_id"], d["doc_id"], d["filename"], d["block_id"],
-                    d["block_addr"], d["offset_in_block"], d["byte_offset"],
-                    d["record_bytes"], d["keywords"], d["summary"],
-                )
-                for d in docs
-            ],
-        )
-        idx_rows = []
-        for e in entries:
-            for p in e["postings"]:
-                target = doc_ptr.get((e["user_id"], p["doc_id"]))
-                idx_rows.append((
-                    e["user_id"], e["keyword"], p["doc_id"],
-                    target["block_id"] if target else None,
-                    target["block_addr"] if target else None,
-                    target["byte_offset"] if target else None,
-                    p["tfidf_score"],
-                ))
-        cur.executemany(
-            "INSERT INTO inverted_index (user_id, keyword, doc_id, block_id, block_addr, byte_offset, tfidf_score) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            idx_rows,
-        )
-        conn.commit()
-    finally:
-        conn.close()
-    try:
-        os.replace(tmp_db, SNAPSHOT_DB)
-    except OSError:
-        # On Windows, if VS Code SQLite viewer temporarily holds the file, keep primary .bin safe
-        if os.path.exists(tmp_db):
-            os.remove(tmp_db)
-
 
 def initialize_storage():
-    """Migrate legacy data/*.bin files into data/binary/ and refresh readable views."""
+    """Migrate legacy data/*.bin files, load into RAM cache, and refresh readable reports."""
     with _lock:
         _migrate_legacy_bin_files()
+        _RAM_CACHE["loaded"] = False
+        _ensure_ram_loaded_unlocked()
         if any(os.path.exists(p) for p in (USERS_BIN, DOCS_BIN, INDEX_BIN)):
             _sync_readable_artifacts_unlocked()
 
