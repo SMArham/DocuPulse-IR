@@ -16,6 +16,9 @@ let lastIndexEntries = [];
 const BINARY_PER_PAGE = 10;
 let binaryCurrentPage = 1;
 let lastBinaryRecords = [];
+const BLOCKS_PER_PAGE = 10;
+let blockMapCurrentPage = 1;
+let lastBlockMap = [];
 
 const TOUR_SLIDES = [
   {
@@ -83,6 +86,8 @@ function clearUserState() {
   lastIndexEntries = [];
   binaryCurrentPage = 1;
   lastBinaryRecords = [];
+  blockMapCurrentPage = 1;
+  lastBlockMap = [];
   $("searchResults").innerHTML = "";
   $("searchMeta").textContent = "";
   $("searchInput").value = "";
@@ -104,6 +109,8 @@ function clearUserState() {
   $("indexTableBody").innerHTML = "";
   $("indexPagination").classList.add("hidden");
   $("binaryFilesBody").innerHTML = "";
+  $("blockMapBody").innerHTML = "";
+  $("blockMapPagination").classList.add("hidden");
   $("binaryRecordsBody").innerHTML = "";
   $("binaryRecordsPagination").classList.add("hidden");
   $("blockSearchInput").value = "";
@@ -341,6 +348,7 @@ $("btnGenerate120").addEventListener("click", async () => {
     docsCurrentPage = 1;
     indexCurrentPage = 1;
     binaryCurrentPage = 1;
+    blockMapCurrentPage = 1;
     showFeedback(
       fb,
       `${data.message} (${data.documents_indexed} docs, ${data.postings_created} postings, ${data.binary_bytes} B docs / ${data.index_bytes} B index)`
@@ -374,6 +382,7 @@ $("btnIndexFolder").addEventListener("click", async () => {
     docsCurrentPage = 1;
     indexCurrentPage = 1;
     binaryCurrentPage = 1;
+    blockMapCurrentPage = 1;
     showFeedback(fb, `${data.message} (${data.postings_created} postings, ${data.binary_bytes} B docs / ${data.index_bytes} B index)`);
     loadQuickSuggestions();
   } catch (err) {
@@ -683,7 +692,11 @@ function renderIndexPage() {
   tbody.innerHTML = slice
     .map((entry) => {
       const postingsStr = entry.postings
-        .map((p) => `${p.doc_id} (${p.tfidf_score})`)
+        .map((p) =>
+          p.block_addr
+            ? `${p.doc_id} @ B${p.block_id} [${p.block_addr}] (${p.tfidf_score})`
+            : `${p.doc_id} (${p.tfidf_score})`
+        )
         .join(", ");
       return `
         <tr>
@@ -728,6 +741,81 @@ function renderIndexPage() {
   pagEl.classList.remove("hidden");
 }
 
+function renderBlockMapPage() {
+  const tbody = $("blockMapBody");
+  const pagEl = $("blockMapPagination");
+  const infoEl = $("blockMapPageInfo");
+  const ctrlEl = $("blockMapPageControls");
+
+  const total = lastBlockMap.length;
+  if (total === 0) {
+    tbody.innerHTML = `<tr><td colspan="7">No binary blocks allocated yet.</td></tr>`;
+    pagEl.classList.add("hidden");
+    return;
+  }
+
+  const totalPages = Math.ceil(total / BLOCKS_PER_PAGE);
+  if (blockMapCurrentPage > totalPages) blockMapCurrentPage = totalPages;
+  if (blockMapCurrentPage < 1) blockMapCurrentPage = 1;
+
+  const startIdx = (blockMapCurrentPage - 1) * BLOCKS_PER_PAGE;
+  const endIdx = Math.min(startIdx + BLOCKS_PER_PAGE, total);
+  const slice = lastBlockMap.slice(startIdx, endIdx);
+
+  tbody.innerHTML = slice
+    .map(
+      (b) => `
+      <tr>
+        <td><strong>B${b.block_id}</strong></td>
+        <td><code>${escapeHtml(b.block_addr)}</code></td>
+        <td><code>${escapeHtml(b.byte_range)}</code></td>
+        <td><strong>${b.record_count}</strong></td>
+        <td>${b.used_bytes} B / ${b.free_bytes} B</td>
+        <td>
+          <div style="display:flex;align-items:center;gap:6px;min-width:90px;">
+            <div class="bar-track" style="flex:1;height:8px;"><div class="bar-fill teal" style="width:${b.utilization_pct}%"></div></div>
+            <span style="font-size:0.74rem;font-weight:600;color:#526074;">${b.utilization_pct}%</span>
+          </div>
+        </td>
+        <td>${b.doc_ids.length ? escapeHtml(b.doc_ids.join(", ")) : "-"}</td>
+      </tr>`
+    )
+    .join("");
+
+  infoEl.textContent = `Showing blocks ${startIdx + 1}-${endIdx} of ${total} (Page ${blockMapCurrentPage} of ${totalPages})`;
+
+  if (totalPages <= 1) {
+    ctrlEl.innerHTML = "";
+  } else {
+    const nums = buildPageNumbers(blockMapCurrentPage, totalPages);
+    const numButtons = nums
+      .map((n) =>
+        n === "..."
+          ? `<span class="page-ellipsis">...</span>`
+          : `<button class="page-btn ${n === blockMapCurrentPage ? "active" : ""}" data-page="${n}" type="button">${n}</button>`
+      )
+      .join("");
+
+    ctrlEl.innerHTML = `
+      <button class="page-btn" data-page="${blockMapCurrentPage - 1}" type="button" ${blockMapCurrentPage === 1 ? "disabled" : ""}>Prev</button>
+      ${numButtons}
+      <button class="page-btn" data-page="${blockMapCurrentPage + 1}" type="button" ${blockMapCurrentPage === totalPages ? "disabled" : ""}>Next</button>
+    `;
+
+    ctrlEl.querySelectorAll(".page-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = Number(btn.dataset.page);
+        if (target >= 1 && target <= totalPages && target !== blockMapCurrentPage) {
+          blockMapCurrentPage = target;
+          renderBlockMapPage();
+        }
+      });
+    });
+  }
+
+  pagEl.classList.remove("hidden");
+}
+
 function renderBinaryRecordsPage() {
   const tbody = $("binaryRecordsBody");
   const pagEl = $("binaryRecordsPagination");
@@ -736,7 +824,7 @@ function renderBinaryRecordsPage() {
 
   const total = lastBinaryRecords.length;
   if (total === 0) {
-    tbody.innerHTML = `<tr><td colspan="6">No binary records stored for your account yet.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7">No binary records stored for your account yet.</td></tr>`;
     pagEl.classList.add("hidden");
     return;
   }
@@ -754,6 +842,7 @@ function renderBinaryRecordsPage() {
       (r) => `
       <tr>
         <td><strong>${escapeHtml(r.doc_id)}</strong></td>
+        <td><code>B${r.block_id} &bull; ${escapeHtml(r.block_addr)}</code></td>
         <td>${escapeHtml(r.filename)}</td>
         <td><code>${r.byte_offset}</code></td>
         <td><code>${r.record_bytes} B</code></td>
@@ -799,14 +888,17 @@ function renderBinaryRecordsPage() {
 
 async function loadIndexAndBinary(resetPage = false) {
   const filesBody = $("binaryFilesBody");
+  const blockMapBody = $("blockMapBody");
   const recordsBody = $("binaryRecordsBody");
   const tbody = $("indexTableBody");
   if (resetPage) {
     indexCurrentPage = 1;
     binaryCurrentPage = 1;
+    blockMapCurrentPage = 1;
   }
   filesBody.innerHTML = `<tr><td colspan="6">Loading binary file metadata...</td></tr>`;
-  recordsBody.innerHTML = `<tr><td colspan="6">Loading binary records...</td></tr>`;
+  blockMapBody.innerHTML = `<tr><td colspan="7">Loading block map...</td></tr>`;
+  recordsBody.innerHTML = `<tr><td colspan="7">Loading binary records...</td></tr>`;
   tbody.innerHTML = `<tr><td colspan="3">Loading inverted index...</td></tr>`;
   try {
     const [idxRes, binRes] = await Promise.all([
@@ -837,6 +929,9 @@ async function loadIndexAndBinary(resetPage = false) {
         .join("");
     }
 
+    lastBlockMap = binData.blocks || [];
+    renderBlockMapPage();
+
     lastBinaryRecords = binData.records || [];
     renderBinaryRecordsPage();
 
@@ -844,10 +939,12 @@ async function loadIndexAndBinary(resetPage = false) {
     renderIndexPage();
   } catch (err) {
     filesBody.innerHTML = `<tr><td colspan="6">Error: ${escapeHtml(err.message)}</td></tr>`;
-    recordsBody.innerHTML = `<tr><td colspan="6">Error: ${escapeHtml(err.message)}</td></tr>`;
+    blockMapBody.innerHTML = `<tr><td colspan="7">Error: ${escapeHtml(err.message)}</td></tr>`;
+    recordsBody.innerHTML = `<tr><td colspan="7">Error: ${escapeHtml(err.message)}</td></tr>`;
     tbody.innerHTML = `<tr><td colspan="3">Error: ${escapeHtml(err.message)}</td></tr>`;
     $("indexPagination").classList.add("hidden");
     $("binaryRecordsPagination").classList.add("hidden");
+    $("blockMapPagination").classList.add("hidden");
   }
 }
 
@@ -870,9 +967,9 @@ async function seekBinaryBlock() {
     out.classList.remove("hidden");
     out.innerHTML = `
       <div class="block-meta">
-        <strong>Block #${b.block_number}</strong> &bull;
+        <strong>Block B${b.block_number}</strong> (<code>${escapeHtml(b.block_addr)}</code>, +${b.offset_in_block} B) &bull;
         <code>${escapeHtml(b.doc_id)}</code> (${escapeHtml(b.filename)}) &bull;
-        Offset: <code>${b.byte_offset}</code>&ndash;<code>${b.end_offset}</code> &bull;
+        File Offset: <code>${b.byte_offset}</code>&ndash;<code>${b.end_offset}</code> &bull;
         Size: <strong>${b.record_bytes} B</strong>
       </div>
       <p class="block-detail"><strong>Keywords:</strong> ${escapeHtml(b.keywords)}</p>

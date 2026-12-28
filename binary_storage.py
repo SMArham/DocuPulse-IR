@@ -30,8 +30,55 @@ INDEX_BIN = os.path.join(DATA_DIR, "inverted_index.bin")
 MAGIC_USERS = b"IRUS01"
 MAGIC_DOCS = b"IRDB01"
 MAGIC_INDEX = b"IRIX01"
+BLOCK_SIZE = 512  # Classic 512-byte logical disk block size
 
 _lock = threading.Lock()
+
+
+def _block_info(byte_offset):
+    """Compute logical disk block id, hex address, and in-block offset."""
+    block_id = byte_offset // BLOCK_SIZE
+    block_start = block_id * BLOCK_SIZE
+    return {
+        "block_id": block_id,
+        "block_addr": f"0x{block_start:06X}",
+        "offset_in_block": byte_offset % BLOCK_SIZE,
+    }
+
+
+def _build_block_map(all_docs_with_offsets, file_size):
+    """
+    Build a 512-byte logical block map showing how many records & bytes
+    sit in each block (exact used bytes, free bytes, utilization %, and doc_ids).
+    """
+    if file_size <= 0:
+        return []
+
+    total_blocks = (file_size + BLOCK_SIZE - 1) // BLOCK_SIZE
+    blocks = []
+    for bid in range(total_blocks):
+        b_start = bid * BLOCK_SIZE
+        b_end = b_start + BLOCK_SIZE - 1
+        actual_used = max(0, min(file_size, b_start + BLOCK_SIZE) - b_start)
+        blocks.append({
+            "block_id": bid,
+            "block_addr": f"0x{b_start:06X}",
+            "byte_range": f"{b_start} - {b_end}",
+            "block_size": BLOCK_SIZE,
+            "used_bytes": actual_used,
+            "free_bytes": BLOCK_SIZE - actual_used,
+            "utilization_pct": round((actual_used / BLOCK_SIZE) * 100, 1),
+            "record_count": 0,
+            "doc_ids": [],
+        })
+
+    for d in all_docs_with_offsets:
+        bid = d["byte_offset"] // BLOCK_SIZE
+        if 0 <= bid < total_blocks:
+            blocks[bid]["record_count"] += 1
+            blocks[bid]["doc_ids"].append(d["doc_id"])
+
+    return blocks
 
 
 def _ensure_data_dir():
@@ -208,6 +255,10 @@ def _read_docs_unlocked(with_offsets=False):
         if with_offsets:
             rec["byte_offset"] = rec_start
             rec["record_bytes"] = offset - rec_start
+            binfo = _block_info(rec_start)
+            rec["block_id"] = binfo["block_id"]
+            rec["block_addr"] = binfo["block_addr"]
+            rec["offset_in_block"] = binfo["offset_in_block"]
         docs.append(rec)
     return docs
 
@@ -505,11 +556,26 @@ def get_all_documents(user_id):
 def get_inverted_index(user_id):
     with _lock:
         entries = _read_index_unlocked()
+        all_docs = _read_docs_unlocked(with_offsets=True)
+    doc_blocks = {
+        d["doc_id"]: {"block_id": d["block_id"], "block_addr": d["block_addr"], "byte_offset": d["byte_offset"]}
+        for d in all_docs
+        if d["user_id"] == user_id
+    }
     return [
         {
             "keyword": e["keyword"],
             "doc_count": len(e["postings"]),
-            "postings": e["postings"],
+            "postings": [
+                {
+                    "doc_id": p["doc_id"],
+                    "tfidf_score": p["tfidf_score"],
+                    "block_id": doc_blocks[p["doc_id"]]["block_id"] if p["doc_id"] in doc_blocks else None,
+                    "block_addr": doc_blocks[p["doc_id"]]["block_addr"] if p["doc_id"] in doc_blocks else None,
+                    "byte_offset": doc_blocks[p["doc_id"]]["byte_offset"] if p["doc_id"] in doc_blocks else None,
+                }
+                for p in e["postings"]
+            ],
         }
         for e in entries
         if e["user_id"] == user_id
@@ -580,6 +646,9 @@ def get_binary_inspector(user_id):
         {
             "doc_id": d["doc_id"],
             "filename": d["filename"],
+            "block_id": d["block_id"],
+            "block_addr": d["block_addr"],
+            "offset_in_block": d["offset_in_block"],
             "byte_offset": d["byte_offset"],
             "record_bytes": d["record_bytes"],
             "keywords": d["keywords"],
@@ -589,16 +658,22 @@ def get_binary_inspector(user_id):
         if d["user_id"] == user_id
     ]
 
+    docs_file_size = os.path.getsize(DOCS_BIN) if os.path.exists(DOCS_BIN) else 0
+    block_map = _build_block_map(all_docs_with_offsets, docs_file_size)
+
     return {
         "exists": os.path.exists(DOCS_BIN),
         "header": MAGIC_DOCS.decode("ascii"),
+        "block_size": BLOCK_SIZE,
+        "total_blocks": len(block_map),
         "record_count": len(user_docs),
-        "file_size": os.path.getsize(DOCS_BIN) if os.path.exists(DOCS_BIN) else 0,
+        "file_size": docs_file_size,
         "files": [
             file_meta(USERS_BIN, MAGIC_USERS, len(users), "Accounts & PBKDF2-SHA256 hashes"),
-            file_meta(DOCS_BIN, MAGIC_DOCS, len(all_docs_with_offsets), "Document IDs, keywords & summaries"),
-            file_meta(INDEX_BIN, MAGIC_INDEX, len(all_entries), "Sorted postings (Binary Search O(log K))"),
+            file_meta(DOCS_BIN, MAGIC_DOCS, len(all_docs_with_offsets), f"Documents ({len(block_map)} x {BLOCK_SIZE}B blocks)"),
+            file_meta(INDEX_BIN, MAGIC_INDEX, len(all_entries), "Sorted postings + block pointers"),
         ],
+        "blocks": block_map,
         "records": user_docs,
     }
 
@@ -632,31 +707,36 @@ def seek_binary_block(user_id, query):
         target = None
         target_block_num = None
 
-        # Match exact doc_id or filename
+        # Match exact doc_id, filename, or hex block_addr (e.g. 0x000000) / B0
         for idx, d in enumerate(user_docs, start=1):
-            if d["doc_id"].lower() == q or d["filename"].lower() == q:
+            if (
+                d["doc_id"].lower() == q
+                or d["filename"].lower() == q
+                or d["block_addr"].lower() == q
+                or f"b{d['block_id']}" == q
+            ):
                 target = d
-                target_block_num = idx
+                target_block_num = d["block_id"]
                 break
 
-        # Match exact byte_offset or 1-based block number
+        # Match exact byte_offset or 1-based record index
         if target is None and q.isdigit():
             num = int(q)
-            for idx, d in enumerate(user_docs, start=1):
+            for d in user_docs:
                 if d["byte_offset"] == num:
                     target = d
-                    target_block_num = idx
+                    target_block_num = d["block_id"]
                     break
             if target is None and 1 <= num <= len(user_docs):
                 target = user_docs[num - 1]
-                target_block_num = num
+                target_block_num = target["block_id"]
 
         # Match partial filename/doc_id
         if target is None:
-            for idx, d in enumerate(user_docs, start=1):
+            for d in user_docs:
                 if q in d["doc_id"].lower() or q in d["filename"].lower():
                     target = d
-                    target_block_num = idx
+                    target_block_num = d["block_id"]
                     break
 
         if target is None:
@@ -669,6 +749,8 @@ def seek_binary_block(user_id, query):
 
     return {
         "block_number": target_block_num,
+        "block_addr": target["block_addr"],
+        "offset_in_block": target["offset_in_block"],
         "doc_id": target["doc_id"],
         "filename": target["filename"],
         "byte_offset": target["byte_offset"],

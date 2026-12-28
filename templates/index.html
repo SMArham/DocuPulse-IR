@@ -277,10 +277,36 @@
 
         <div class="card">
           <div class="panel-header">
+            <h2>Block Address Map (<code>documents.bin</code> &bull; 512 B / Block)</h2>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Block</th>
+                  <th>Hex Address</th>
+                  <th>Byte Range</th>
+                  <th>Records</th>
+                  <th>Used / Free</th>
+                  <th>Fill</th>
+                  <th>Doc IDs</th>
+                </tr>
+              </thead>
+              <tbody id="blockMapBody"></tbody>
+            </table>
+          </div>
+          <div id="blockMapPagination" class="pagination hidden">
+            <span id="blockMapPageInfo" class="pagination-info"></span>
+            <div id="blockMapPageControls" class="pagination-controls"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="panel-header">
             <h2>Decoded Binary Records (<code>documents.bin</code>)</h2>
           </div>
           <div class="search-row block-search-row">
-            <input id="blockSearchInput" type="text" placeholder="Search block #, doc_id, filename, or byte offset (e.g. 1, doc_001, 10)..." />
+            <input id="blockSearchInput" type="text" placeholder="Seek by block addr (0x000000, B0), doc_id (doc_001), filename, or byte offset (10)..." />
             <button id="btnBlockSearch" class="btn btn-primary btn-sm" type="button">Seek Block</button>
           </div>
           <div id="blockSearchOutput" class="block-output hidden"></div>
@@ -289,6 +315,7 @@
               <thead>
                 <tr>
                   <th>Doc ID</th>
+                  <th>Block Addr</th>
                   <th>File</th>
                   <th>Byte Offset</th>
                   <th>Record Size</th>
