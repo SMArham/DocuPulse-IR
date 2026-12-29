@@ -2,62 +2,93 @@
 
 ![Python](https://img.shields.io/badge/Python-3.13-2563EB?style=flat-square&logo=python&logoColor=white)
 ![Flask](https://img.shields.io/badge/Flask-3.x-1E293B?style=flat-square&logo=flask&logoColor=white)
-![Storage](https://img.shields.io/badge/Storage-Custom%20Binary%20(.bin)-0D9488?style=flat-square)
+![Storage](https://img.shields.io/badge/Storage-RAM%20%2B%20Local%20Binary%20(.bin)-0D9488?style=flat-square)
 ![License: MIT](https://img.shields.io/badge/License-MIT-2563EB?style=flat-square)
 
-A full-stack **Information Retrieval (IR)** web application for indexing, searching, summarizing, analyzing, and exporting plain-text documents — powered by **100% local custom binary files** (`users.bin`, `documents.bin`, `inverted_index.bin`) and **pure Python algorithms** with **zero external databases** (no PostgreSQL, no SQL, no `pickle`, no `nltk`, no `scikit-learn`, no `re`, no `python-docx`, no `reportlab`).
+**DocuPulse IR** is a **local-first Information Retrieval (IR)** web application built for **Advanced Database Systems — Project 10: Document Searching Using Keywords and Summaries** *(Chapters 25 & 27: Information Retrieval and Document Storage)*.
 
-> Looking for the cloud PostgreSQL (Neon) + Vercel edition? Check the [`postgres-version`](../../tree/postgres-version) branch.
+All indexing, searching, summarization, analytics, and report generation run **100% locally on your computer** using an **in-memory RAM cache (`_RAM_CACHE`)** backed by **custom binary files on hard disk** — with **zero external databases** (no PostgreSQL, no SQLite, no SQL, no `pickle`, no `nltk`, no `scikit-learn`, no `re`, no `python-docx`, no `reportlab`).
+
+> Because all data is stored directly inside your local machine (`data/binary/*.bin`), this application is designed to run locally on `http://127.0.0.1:5000` rather than as a hosted cloud deployment.
 
 ---
 
-## Architecture
+## What It Does
+
+1. **Collects & Indexes Plain-Text Documents:** Generate 120 sample computer-science documents across 6 domains, import any local folder of `.txt` files, or upload/paste individual documents (up to 5 MB).
+2. **Extracts Top 5 Keywords:** Computes normalized term frequency and smoothed TF-IDF weights from scratch, then selects the Top 5 keywords per document using custom recursive Merge Sort.
+3. **Generates First-Sentence Summaries:** Uses a manual character boundary scanner to extract each document's opening sentence (`.`, `!`, or `?`).
+4. **Stores Everything in Custom Binary Files + RAM:** Loads data into `_RAM_CACHE` on startup for fast reads and atomically persists updates (`temp file → flush → fsync → os.replace`) to three custom binary files with 6-byte magic headers and 4-byte big-endian length-prefixed UTF-8 strings.
+5. **Fast Sorted Keyword Search:** Keeps `inverted_index.bin` sorted by `(user_id, keyword)` so searches run iterative **Binary Search `O(log K)`** and rank matches descending via Merge Sort.
+6. **512-Byte Spanned Block Inspector:** Maps variable-length records across 512-byte logical blocks (`B0 [0x000000]`, `B1 [0x000200]`, ...) with exact byte offsets, utilization percentages, and direct `f.seek()` Hex + ASCII lookup.
+7. **Analytics & Multi-Format Exports:** Displays KPI cards, keyword frequency and TF-IDF bar charts, 10-per-page pagination, and exports reports in **`.docx`**, **`.pdf`**, **`.txt`**, and **`.csv`**.
+
+---
+
+## System Architecture
 
 ```text
-Browser (HTML / CSS / Vanilla JS)
-   │  REST API + OS Save-As File Picker
+Web Browser (HTML5 / CSS3 / Vanilla JS)
+   │  HTTP / JSON API + Native Save-As File Picker
    ▼
-Flask Backend (Python — Localhost)
-   ├── ir_engine.py       (ASCII Tokenizer, Stop-Word Filter, TF-IDF, Merge Sort)
-   ├── binary_storage.py  (Custom .bin DB + Atomic Writes + Binary Search O(log K))
-   ├── corpus_generator.py (120-doc generator & local .txt folder loader)
-   └── exporters.py       (Custom DOCX, PDF 1.4, TXT, CSV builders)
-        │
-        ▼
-```text
-Local Storage Layout (data/ — RAM Cache + Hard Disk Binary Files)
-├── .secret_key                    # Flask session cookie signing key
-├── binary/                        # PRIMARY STORAGE (zero DBMS / zero SQLite / zero SQL)
-│   ├── users.bin                  # Magic: IRUS01 — accounts & PBKDF2-SHA256 hashes
+Flask Server (Python — http://127.0.0.1:5000)
+   ├── app.py               # Routes, 30-day sessions, validation & error handlers
+   ├── ir_engine.py         # ASCII tokenizer, stop-word filter, summary, TF-IDF, Merge Sort
+   ├── corpus_generator.py  # 120-doc generator & local .txt folder loader
+   ├── exporters.py         # Pure-Python DOCX (OOXML), PDF 1.4, TXT & CSV builders
+   └── binary_storage.py    # _RAM_CACHE + threading.Lock() + Binary Search O(log K)
+           │
+           ▼
+Local Disk Storage (data/ — auto-created on first run, gitignored)
+├── .secret_key                    # Auto-generated Flask session signing key
+├── binary/                        # Authoritative custom binary storage (ZERO DBMS)
+│   ├── users.bin                  # Magic: IRUS01 — salted PBKDF2-SHA256 accounts
 │   ├── documents.bin              # Magic: IRDB01 — spanned 512B blocks & metadata
-│   └── inverted_index.bin         # Magic: IRIX01 — Merge-Sorted postings (Binary Search)
-└── reports/                       # Auto-generated human-readable views (no CLI needed)
-    ├── binary_report.txt          # Files, 512B block map, pointers, bytes & records
-    └── hex_preview.txt            # Formatted 16-byte Hex + ASCII dump of all .bin files
+│   └── inverted_index.bin         # Magic: IRIX01 — Merge-Sorted postings + block pointers
+└── reports/                       # Auto-updated human-readable inspection views
+    ├── binary_report.txt          # File summary, 512B block map, pointers & records
+    └── hex_preview.txt            # Formatted 16-byte Hex + ASCII dump of .bin files
 ```
 
 ---
 
-## Core Features
+## How to Run Locally
 
-- **100% Local Binary Database (Atomic & Thread-Safe):**
-  - 3 custom length-prefixed binary files with 6-byte magic headers (`IRUS01`, `IRDB01`, `IRIX01`)
-  - Written atomically (`temp file → os.replace`) with `threading.Lock()`
-  - **Binary Table Inspector** UI showing file metadata, hex magic headers, decoded `documents.bin` records with exact **byte offsets & record sizes**, and sorted postings
-- **Per-User Auth & Strict Isolation:** Salted `PBKDF2-HMAC-SHA256` password hashing stored in `users.bin` with persistent 30-day HTTP-only sessions (signing key persisted in `data/.secret_key`). Every document, keyword, chart, binary record, and export is isolated per user.
-- **Custom IR Engine:**
-  - Character-level ASCII tokenization (`'a' <= ch <= 'z'`)
-  - Stop-word & short-token (`< 3` chars) filtering
-  - First-sentence boundary summary scanner (`.`, `!`, `?`)
-  - Manual smoothed TF-IDF scoring: `TF = count / total`, `IDF = ln((N + 1) / (df + 1)) + 1.0`
-  - Recursive Merge Sort for Top 5 keyword selection, sorted index building, and query ranking
-  - Iterative **Binary Search (`O(log K)`)** on sorted `inverted_index.bin`
-- **Search, Pagination & Visual Analytics:**
-  - Ranked search with keyword highlighting, quick-search suggestion chips, and inline relative relevance bars
-  - 10-per-page pagination on **Documents**, **Decoded Binary Records**, and **Inverted Index** tables
-  - Pure HTML/CSS KPI cards & bar charts (**Top 10 Keywords** & **Highest TF-IDF Terms**)
-  - First-time **4-slide onboarding tour** shown once on sign up
-- **Metadata-Rich Multi-Format Exports:** One-click topbar export in **`.docx`**, **`.pdf`**, **`.txt`**, and **`.csv`** with full report metadata and native folder selection via `showSaveFilePicker()`.
+### Prerequisites
+- Python 3.10 or higher
+
+### Steps
+
+1. **Clone the repository**
+   ```bash
+   git clone https://github.com/SMArham/DocuPulse-IR.git
+   cd DocuPulse-IR
+   ```
+
+2. **Install the single dependency**
+   ```bash
+   pip install -r requirements.txt
+   ```
+   *(Only `Flask>=3.0` is required — all IR, binary storage, and export features use the Python standard library.)*
+
+3. **Start the local server**
+   ```bash
+   python app.py
+   ```
+
+4. **Open in your browser**
+   Go to `http://127.0.0.1:5000`.
+
+### Quick Walkthrough After Opening
+1. **Sign Up** to create your private local account (includes a 4-slide quick tour).
+2. Click **Generate 120 Docs** (or paste a local folder path containing `.txt` files and click **Index Folder**).
+3. Use the **Search** tab to query keywords (e.g., `software`, `databases`, `cloud`, `retrieval`).
+4. Use **Summarize** to paste text or upload a `.txt` file and auto-save it to your binary files.
+5. Check **Documents** (10/page pagination) and **Analytics** (live KPIs & bar charts).
+6. Open **Index & Binary** to inspect magic headers, the **512 B Block Address Map**, sorted postings, and **Seek Block** (`0x000000`, `B0`, or `doc_001`).
+7. Click **Export** in the top bar to save a metadata-rich `.docx`, `.pdf`, `.txt`, or `.csv` report.
+
+> All data stays on your PC in `data/binary/*.bin`. Stopping and restarting `python app.py` reloads everything cleanly from disk back into RAM.
 
 ---
 
@@ -65,57 +96,51 @@ Local Storage Layout (data/ — RAM Cache + Hard Disk Binary Files)
 
 ```text
 DocuPulse-IR/
-├── app.py                # Flask server, sessions, API routes & error handlers
-├── binary_storage.py     # Pure binary DB engine (users/docs/index .bin + Binary Search)
-├── ir_engine.py          # Custom tokenizer, summary scanner, TF-IDF & Merge Sort
-├── corpus_generator.py   # 120-doc in-memory generator & local .txt folder loader
+├── app.py                # Flask server, sessions, API routes & JSON error handlers
+├── binary_storage.py     # RAM cache + custom .bin storage + Binary Search + reports
+├── ir_engine.py          # Character tokenizer, summary scanner, TF-IDF & Merge Sort
+├── corpus_generator.py   # 120-document generator & local .txt folder loader
 ├── exporters.py          # Custom DOCX, PDF 1.4, TXT & CSV report builders
-├── requirements.txt      # Single dependency: Flask
+├── requirements.txt      # Single dependency: Flask>=3.0
 ├── templates/
-│   └── index.html        # Split-screen auth, 5-tab dashboard, tour & export modals
+│   └── index.html        # Auth screen, 5-tab workspace, onboarding tour & export modal
 └── static/
-    ├── favicon.svg       # App favicon
-    ├── style.css         # Responsive 3-color soft light theme
-    └── app.js            # Fetch client, pagination, binary tables, charts & Save-As
+    ├── favicon.svg       # Application favicon
+    ├── style.css         # Responsive light-theme styles
+    └── app.js            # Client logic, pagination, binary inspector & Save-As
 ```
 
 ---
 
-## Quick Start
-
-1. **Install the only dependency**
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-2. **Run locally**
-   ```bash
-   python app.py
-   ```
-
-3. Open **`http://127.0.0.1:5000`**, create an account, click **Generate 120 Docs**, and explore **Search**, **Summarize**, **Documents**, **Analytics**, **Index & Binary**, and **Export**. All data persists locally in `data/*.bin`.
-
----
-
-## API Reference
+## REST API Reference
 
 | Method | Route | Description |
 | :--- | :--- | :--- |
-| `GET` | `/` | Render login & dashboard interface |
-| `GET` | `/api/auth/me` | Check active session |
-| `POST` | `/api/auth/register` | Create user in `users.bin` |
+| `GET` | `/` | Render authentication & dashboard interface |
+| `GET` | `/api/auth/me` | Check active user session |
+| `POST` | `/api/auth/register` | Register account in `users.bin` |
 | `POST` | `/api/auth/login` | Authenticate against `users.bin` |
-| `POST` | `/api/auth/logout` | Clear session |
-| `POST` | `/api/generate` | Generate & index 120 sample documents into `.bin` |
-| `POST` | `/api/index-folder` | Index a custom local folder of `.txt` files |
+| `POST` | `/api/auth/logout` | Clear active session |
+| `POST` | `/api/generate` | Generate & index 120 CS documents into `.bin` |
+| `POST` | `/api/index-folder` | Index all `.txt` files from a local folder path |
 | `GET` | `/api/search?q=<terms>` | Ranked search via Binary Search on `inverted_index.bin` |
-| `POST` | `/api/summarize` | Summarize text or `.txt` file & save to `.bin` |
-| `GET` | `/api/documents` | List current user's documents |
-| `DELETE` | `/api/documents/<doc_id>` | Delete a document & rebuild index |
-| `GET` | `/api/analytics` | KPI stats & bar chart datasets |
-| `GET` | `/api/index` | Sorted inverted index postings |
-| `GET` | `/api/binary` | Binary file metadata, hex headers & byte offsets |
-| `POST` | `/api/export` | Stream styled DOCX, PDF, TXT, or CSV report |
+| `POST` | `/api/summarize` | Summarize text / `.txt` upload & save to `.bin` |
+| `GET` | `/api/documents` | List current user's stored documents |
+| `DELETE` | `/api/documents/<doc_id>` | Delete a document & update binary index |
+| `GET` | `/api/analytics` | KPI totals & bar chart datasets |
+| `GET` | `/api/index` | Sorted inverted index with logical block pointers |
+| `GET` | `/api/binary` | Binary file metadata, hex headers, 512 B block map & records |
+| `GET` | `/api/binary/block?q=<key>` | Direct `f.seek()` lookup with Hex + ASCII dump |
+| `POST` | `/api/export` | Stream DOCX, PDF, TXT, or CSV report |
+
+---
+
+## Security & Privacy
+
+- Passwords are stored as salted **`PBKDF2-HMAC-SHA256`** hashes (100,000 iterations) and verified in constant time with `hmac.compare_digest()`.
+- All user data is strictly isolated by `user_id` across every endpoint and binary file.
+- File uploads are restricted to `.txt` files (max 5 MB) with filename sanitization against path traversal.
+- Runtime files (`data/`, `.secret_key`, `*.bin`), environment files (`.env`), and local submission packages are excluded via `.gitignore` so no sensitive information is ever committed.
 
 ---
 

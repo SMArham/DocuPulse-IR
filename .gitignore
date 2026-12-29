@@ -16,6 +16,9 @@ data/
 Thumbs.db
 .neon
 
-# Local academic proposal documents (kept locally, excluded from GitHub)
+# Local academic proposal documents & submission packages (excluded from GitHub)
 Advanced_Database_Project_10_Proposal_v3.docx.md
 Advanced_Database_Project_10_Proposal_v3.docx.pdf
+submission_reports/
+DocuPulse_IR_Lab_Submission/
+*.zip
